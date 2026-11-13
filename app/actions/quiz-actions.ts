@@ -33,6 +33,17 @@ import type {
   SubjectOptions,
 } from "@/components/quiz-entry/daily-entry-types";
 import { actionErrorMessage } from "@/lib/action-error";
+import {
+  formatEntryDateLabel,
+  getEntryDateRange,
+  isElevenGradeStudent,
+  resolveEntryDate,
+} from "@/lib/entry-date";
+import {
+  buildDailyEntryNotification,
+  getStudentActivityContext,
+  upsertStudentActivityNotification,
+} from "@/lib/notifications";
 import { MAX_DAY_ENTRIES } from "@/lib/daily-entry-list";
 import {
   groupPastRows,
@@ -713,6 +724,12 @@ export interface DailyEntryData {
   attempts: DayAttemptRow[];
   subjects: SubjectOptions;
   dailyNote: string | null;
+  /** Öğrencinin sınıf düzeyi (11 veya 12). */
+  gradeLevel: 11 | 12;
+  /** 11. sınıf öğrencileri dün için de giriş yapabilir. */
+  canEnterYesterday: boolean;
+  /** Türkiye saatine göre dünün tarihi (YYYY-MM-DD). */
+  yesterday: string;
 }
 
 function isValidPastDate(value: string): boolean {
@@ -738,6 +755,7 @@ export async function getDailyEntryData(
   const safeDate = isValidPastDate(date) ? date : todayInIstanbul();
 
   try {
+    const gradeContext = await loadStudentGradeContext(guard.studentId);
     const [entryRows, topicRows, noteRows, attemptRows] = await Promise.all([
       db
         .select({
@@ -841,7 +859,20 @@ export async function getDailyEntryData(
     const entries: DayEntryRow[] = entryRows;
     const attempts: DayAttemptRow[] = attemptRows;
     const dailyNote = noteRows[0]?.note ?? null;
-    return { success: true, data: { entries, attempts, subjects, dailyNote } };
+    return {
+      success: true,
+      data: {
+        entries,
+        attempts,
+        subjects,
+        dailyNote,
+        gradeLevel: gradeContext.gradeLevel,
+        canEnterYesterday: isElevenGradeStudent({
+          gradeLevel: gradeContext.gradeLevel,
+        }),
+        yesterday: getEntryDateRange().yesterday,
+      },
+    };
   } catch (err) {
     return {
       success: false,
@@ -1090,7 +1121,29 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
       message: actionErrorMessage(err),
     };
   }
+
+  const isElevenGrade = isElevenGradeStudent({
+    gradeLevel: gradeContext.gradeLevel,
+  });
+  const { today: todayStr } = getEntryDateRange(now);
+  const dateResolution = resolveEntryDate({
+    requestedDate: parsed.data.entryDate,
+    isElevenGrade,
+    now,
+  });
+  if (dateResolution.ok === false) {
+    return {
+      success: false,
+      status: "VALIDATION_FAILED",
+      message: dateResolution.message,
+    };
+  }
+  const entryDate = dateResolution.date;
+  const isYesterdayEntry = dateResolution.isYesterday;
+
+  // Saat kısıtlaması bugünün girişinde aynen korunur; dün telafisi serbesttir.
   if (
+    entryDate === todayStr &&
     gradeContext.enforceTimeWindow &&
     !isWithinRange(
       getIstanbulHour(now),
@@ -1104,7 +1157,6 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
       message: buildEntryWindowMessage(gradeContext),
     };
   }
-  const today = getEntryWindow(now).today;
 
   try {
     const rows = parsed.data.entries;
@@ -1155,7 +1207,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
       .where(
         and(
           eq(dailyQuestionEntries.studentId, studentId),
-          eq(dailyQuestionEntries.date, today),
+          eq(dailyQuestionEntries.date, entryDate),
         ),
       );
 
@@ -1175,7 +1227,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
         message:
           violation.kind === "new-row"
             ? `"${topicName}" konusu artık aktif değil; yeni kayıt eklenemez.`
-            : `"${topicName}" konusunun bugünkü kaydı değiştirilemez.`,
+            : `"${topicName}" konusunun bu güne ait kaydı değiştirilemez.`,
       };
     }
 
@@ -1189,7 +1241,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
           .where(
             and(
               eq(dailyQuestionEntries.studentId, studentId),
-              eq(dailyQuestionEntries.date, today),
+              eq(dailyQuestionEntries.date, entryDate),
               inArray(dailyQuestionEntries.topicId, plan.deleteTopicIds),
             ),
           );
@@ -1201,7 +1253,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
           .values(
             plan.upserts.map((row) => ({
               studentId,
-              date: today,
+              date: entryDate,
               examType: row.examType,
               subjectId: row.subjectId,
               topicId: row.topicId,
@@ -1242,7 +1294,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
           .insert(studentDailyNotes)
           .values({
             studentId,
-            date: today,
+            date: entryDate,
             note: plan.note.value,
           })
           .onConflictDoUpdate({
@@ -1258,7 +1310,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
           .where(
             and(
               eq(studentDailyNotes.studentId, studentId),
-              eq(studentDailyNotes.date, today),
+              eq(studentDailyNotes.date, entryDate),
             ),
           );
       }
@@ -1269,14 +1321,14 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
           .where(
             and(
               eq(studentDenemeAttempts.studentId, studentId),
-              eq(studentDenemeAttempts.date, today),
+              eq(studentDenemeAttempts.date, entryDate),
             ),
           );
         if (plan.attempts.length > 0) {
           await tx.insert(studentDenemeAttempts).values(
             plan.attempts.map((row) => ({
               studentId,
-              date: today,
+              date: entryDate,
               denemeKey: row.denemeKey,
               correct: row.correct,
               wrong: row.wrong,
@@ -1306,7 +1358,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
         .where(
           and(
             eq(dailyQuestionEntries.studentId, studentId),
-            eq(dailyQuestionEntries.date, today),
+            eq(dailyQuestionEntries.date, entryDate),
           ),
         )
         .orderBy(
@@ -1327,7 +1379,7 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
         .where(
           and(
             eq(studentDenemeAttempts.studentId, studentId),
-            eq(studentDenemeAttempts.date, today),
+            eq(studentDenemeAttempts.date, entryDate),
           ),
         )
         .orderBy(asc(studentDenemeAttempts.id));
@@ -1345,19 +1397,26 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
           .limit(1);
         const streakRow = streakRows[0];
         if (streakRow) {
-          const nextStreak = computeStreakState({
-            ...streakRow,
-            entryDate: today,
-          });
-          await tx
-            .update(users)
-            .set({
-              currentStreak: nextStreak.currentStreak,
-              longestStreak: nextStreak.longestStreak,
-              lastEntryDate: nextStreak.lastEntryDate,
-              weeklyJokersAvailable: nextStreak.weeklyJokersAvailable,
-            })
-            .where(eq(users.id, studentId));
+          // Daha ileri bir güne giriş yapılmışsa seriyi geriye sarma;
+          // yalnızca seriyi ilerletecek/tamamlayacak girişlerde güncelle.
+          const canAdvanceStreak =
+            streakRow.lastEntryDate === null ||
+            entryDate >= streakRow.lastEntryDate;
+          if (canAdvanceStreak) {
+            const nextStreak = computeStreakState({
+              ...streakRow,
+              entryDate,
+            });
+            await tx
+              .update(users)
+              .set({
+                currentStreak: nextStreak.currentStreak,
+                longestStreak: nextStreak.longestStreak,
+                lastEntryDate: nextStreak.lastEntryDate,
+                weeklyJokersAvailable: nextStreak.weeklyJokersAvailable,
+              })
+              .where(eq(users.id, studentId));
+          }
         }
       }
 
@@ -1365,6 +1424,43 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
     });
 
     await markUserSeen(studentId);
+
+    // Danışman öğretmene günlük veri girişi bildirimi (varsa) gönder.
+    if (entries.length > 0) {
+      const activity = await getStudentActivityContext(studentId);
+      if (activity) {
+        let total = 0;
+        let correct = 0;
+        let wrong = 0;
+        const subjectIds = new Set<string>();
+        for (const entry of entries) {
+          total += entry.correct + entry.wrong + entry.blank;
+          correct += entry.correct;
+          wrong += entry.wrong;
+          subjectIds.add(entry.subjectId);
+        }
+        const { title, message } = buildDailyEntryNotification({
+          studentName: activity.studentName,
+          subjectCount: subjectIds.size,
+          total,
+          correct,
+          wrong,
+          streak: activity.currentStreak,
+          entryDateLabel: isYesterdayEntry
+            ? formatEntryDateLabel(entryDate)
+            : null,
+        });
+        await upsertStudentActivityNotification({
+          studentId,
+          advisorIds: activity.advisorIds,
+          type: "daily_entry",
+          title,
+          message,
+          link: `/students/${studentId}?tab=report`,
+        });
+      }
+    }
+
     return {
       success: true,
       data: {

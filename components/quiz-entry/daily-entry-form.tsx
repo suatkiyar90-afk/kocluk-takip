@@ -94,6 +94,8 @@ interface DailyEntryFormProps {
   initialAttempts: DayAttemptRow[];
   initialSummary: string;
   windowOpen: boolean;
+  /** 11. sınıf öğrencisi dünün telafi girişini yapıyorsa true. */
+  isYesterday?: boolean;
   streakMessage?: string | null;
   onSaved: () => void;
 }
@@ -106,6 +108,7 @@ export function DailyEntryForm({
   initialAttempts,
   initialSummary,
   windowOpen,
+  isYesterday = false,
   streakMessage,
   onSaved,
 }: DailyEntryFormProps) {
@@ -576,7 +579,9 @@ export function DailyEntryForm({
       (serverHadEntries || serverHadAttempts)
     ) {
       const confirmed = window.confirm(
-        "Bugünün tüm girişlerini silmek istiyor musun? Bu işlem geri alınamaz.",
+        isYesterday
+          ? "Dünün tüm girişlerini silmek istiyor musun? Bu işlem geri alınamaz."
+          : "Bugünün tüm girişlerini silmek istiyor musun? Bu işlem geri alınamaz.",
       );
       if (!confirmed) return;
     }
@@ -591,6 +596,7 @@ export function DailyEntryForm({
         entries: list,
         attempts,
         summary,
+        entryDate: date,
       });
       if (result.success === true) {
         const serverList = mapRows(result.data.entries);

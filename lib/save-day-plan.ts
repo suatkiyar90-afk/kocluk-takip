@@ -51,6 +51,8 @@ export const saveDaySchema = z
     summary: z
       .string()
       .max(2000, "Günün özeti en fazla 2000 karakter olabilir."),
+    /** 11. sınıf öğrencileri için dünün telafi girişi (YYYY-MM-DD). */
+    entryDate: z.string().optional(),
   })
   .superRefine((value, ctx) => {
     const seen = new Set<number>();

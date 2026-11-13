@@ -53,6 +53,13 @@ export const userRoleEnum = pgEnum("user_role", [
   "admin",
 ]);
 
+export const notificationTypeEnum = pgEnum("notification_type", [
+  "daily_entry",
+  "study_plan_progress",
+  "schedule_approved",
+  "system",
+]);
+
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull().default(""),
@@ -251,6 +258,46 @@ export const activityLogs = pgTable(
       t.createdAt,
     ),
     activityLogsCreatedIdx: index("activity_logs_created_idx").on(t.createdAt),
+  }),
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: serial("id").primaryKey(),
+    /** Bildirimi alacak öğretmen/yönetici. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** İşlemi yapan öğrenci (sistem bildirimlerinde null olabilir). */
+    studentId: uuid("student_id").references(() => users.id, {
+      onDelete: "cascade",
+    }),
+    type: notificationTypeEnum("type").notNull().default("system"),
+    title: text("title").notNull(),
+    message: text("message").notNull(),
+    link: text("link").notNull(),
+    isRead: boolean("is_read").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => ({
+    notificationsUserCreatedIdx: index("notifications_user_created_idx").on(
+      t.userId,
+      t.createdAt,
+    ),
+    notificationsUserUnreadIdx: index("notifications_user_unread_idx").on(
+      t.userId,
+      t.isRead,
+    ),
+    notificationsStudentTypeIdx: index("notifications_student_type_idx").on(
+      t.studentId,
+      t.type,
+    ),
   }),
 );
 
@@ -783,6 +830,9 @@ export type MockExam = typeof mockExams.$inferSelect;
 export type NewMockExam = typeof mockExams.$inferInsert;
 export type CoachingFeedback = typeof coachingFeedbacks.$inferSelect;
 export type NewCoachingFeedback = typeof coachingFeedbacks.$inferInsert;
+export type NotificationType = (typeof notificationTypeEnum.enumValues)[number];
+export type Notification = typeof notifications.$inferSelect;
+export type NewNotification = typeof notifications.$inferInsert;
 export type QuestionImage = typeof questionImages.$inferSelect;
 export type NewQuestionImage = typeof questionImages.$inferInsert;
 export type CurriculumTopic = typeof curriculumTopics.$inferSelect;

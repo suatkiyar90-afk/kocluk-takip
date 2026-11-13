@@ -21,6 +21,10 @@ import {
   todayInIstanbul,
 } from "@/lib/week-utils";
 import {
+  getStudentActivityContext,
+  upsertStudentActivityNotification,
+} from "@/lib/notifications";
+import {
   MAX_DENEME_TARGET_ROWS,
   computeDenemeProgress,
   denemeTargetRowSchema,
@@ -1331,6 +1335,18 @@ export async function approveWeeklySchedule(
         status: "VALIDATION_FAILED",
         message: "Onaylanacak bir çizelge bulunamadı.",
       };
+    }
+
+    const activity = await getStudentActivityContext(ctx.studentId);
+    if (activity) {
+      await upsertStudentActivityNotification({
+        studentId: ctx.studentId,
+        advisorIds: activity.advisorIds,
+        type: "schedule_approved",
+        title: `👍 Haftalık Program Onayı — ${activity.studentName}`,
+        message: `👍 ${activity.studentName} haftalık çalışma programını inceledi ve onayladı.`,
+        link: `/students/${ctx.studentId}?tab=targets`,
+      });
     }
 
     return { success: true, data: { approved: true } };

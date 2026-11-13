@@ -10,7 +10,7 @@ import { pwaMetadata, pwaViewport } from "@/lib/pwa-metadata";
 import { SwRegister } from "@/components/pwa/sw-register";
 import { AppleWebAppMeta } from "@/components/pwa/apple-web-app-meta";
 import { TeacherBottomNav } from "@/components/teacher/teacher-bottom-nav";
-import { NotificationStatusIcon } from "@/components/teacher/notification-status-icon";
+import { NotificationBell } from "@/components/teacher/notification-bell";
 import { getPendingQuestionCount } from "@/app/actions/qa-actions";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -97,7 +97,7 @@ export default async function TeacherLayout({
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <ThemeToggle />
-                <NotificationStatusIcon />
+                <NotificationBell />
                 <AccountMenu userName={userName} />
               </div>
             </div>

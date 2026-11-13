@@ -16,7 +16,12 @@ import {
   type StudyPlanSlot,
   type StudyPlanTaskType,
 } from "@/db/schema";
-import { addDaysISO, parseMonday, todayInIstanbul } from "@/lib/week-utils";
+import {
+  addDaysISO,
+  getCurrentWeekMonday,
+  parseMonday,
+  todayInIstanbul,
+} from "@/lib/week-utils";
 import {
   ALLOWED_SUBJECTS_BY_FIELD,
   type ExamType,
@@ -42,6 +47,11 @@ import {
   type IntensityTier,
 } from "@/lib/study-plan-intensity";
 import { sendPushNotification } from "@/lib/web-push-helper";
+import {
+  buildSlotProgressNotification,
+  getStudentActivityContext,
+  upsertStudentActivityNotification,
+} from "@/lib/notifications";
 import { actionErrorMessage } from "@/lib/action-error";
 import {
   canStaffAccessStudent,
@@ -1473,6 +1483,45 @@ export async function toggleStudyPlanSlotCompletion(
           WHERE student_id = ${ctx.studentId}
             AND week_start_date = ${weekStart}`,
     );
+
+    // Yalnızca güncel haftanın planında ve tamamlama işaretlendiğinde
+    // danışman öğretmene ilerleme bildirimi gönder/güncelle.
+    if (parsed.data.completed && weekStart === getCurrentWeekMonday()) {
+      const today = todayInIstanbul();
+      const [year, month, day] = today.split("-").map(Number);
+      const weekday = new Date(
+        Date.UTC(year, (month || 1) - 1, day || 1),
+      ).getUTCDay();
+      const todayIndex = (weekday + 6) % 7;
+      const todaySlots = updatedSlots.filter(
+        (slot) => slot.dayIndex === todayIndex,
+      );
+      const completedSlot = updatedSlots.find(
+        (slot) => slot.id === parsed.data.slotId,
+      );
+      const activity = await getStudentActivityContext(ctx.studentId);
+
+      if (activity && completedSlot) {
+        const { title, message } = buildSlotProgressNotification({
+          studentName: activity.studentName,
+          slotLabel: completedSlot.topicName
+            ? `${completedSlot.subjectName} - ${completedSlot.topicName}`
+            : completedSlot.subjectName,
+          todayCompleted: todaySlots.filter((slot) => slot.isCompleted).length,
+          todayTotal: todaySlots.length,
+          weekCompleted: updatedSlots.filter((slot) => slot.isCompleted).length,
+          weekTotal: updatedSlots.length,
+        });
+        await upsertStudentActivityNotification({
+          studentId: ctx.studentId,
+          advisorIds: activity.advisorIds,
+          type: "study_plan_progress",
+          title,
+          message,
+          link: `/students/${ctx.studentId}?tab=targets`,
+        });
+      }
+    }
 
     return {
       success: true,

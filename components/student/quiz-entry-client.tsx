@@ -28,6 +28,8 @@ interface QuizEntryClientProps {
   subjects: SubjectOptions;
   initialDailyNote: string | null;
   windowOpen: boolean;
+  /** 11. sınıf öğrencisi dünün telafi girişini yapıyorsa true. */
+  isYesterday?: boolean;
   streakMessage?: string | null;
   onSaved?: () => void;
 }
@@ -42,6 +44,7 @@ export function QuizEntryClient({
   subjects,
   initialDailyNote,
   windowOpen,
+  isYesterday = false,
   streakMessage,
   onSaved,
 }: QuizEntryClientProps) {
@@ -110,6 +113,7 @@ export function QuizEntryClient({
         initialAttempts={attempts}
         initialSummary={initialDailyNote ?? ""}
         windowOpen={windowOpen}
+        isYesterday={isYesterday}
         streakMessage={streakMessage}
         onSaved={onSaved ?? (() => {})}
       />
