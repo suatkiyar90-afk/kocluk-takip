@@ -22,7 +22,11 @@ import {
 import {
   MAX_WEEK_TARGET_COUNT,
   MIN_WEEK_TARGET_COUNT,
+  bransSelectableSubjects,
+  bransSubjectGroups,
   bransSubjects,
+  canonicalBransSubjectId,
+  canonicalDenemeKey,
   denemeTypeOptions,
   getDenemeLabel,
 } from "@/lib/deneme";
@@ -211,7 +215,7 @@ export function TargetsPanel({
     return new Set(
       denemeItems
         .filter((row) => row.uid !== exceptUid)
-        .map((row) => row.denemeKey),
+        .map((row) => canonicalDenemeKey(row.denemeKey) ?? row.denemeKey),
     );
   }
 
@@ -220,7 +224,7 @@ export function TargetsPanel({
     const firstFree = denemeTypeOptions
       .flatMap((type) =>
         type.key === "brans"
-          ? bransSubjects.map(
+          ? bransSelectableSubjects.map(
               (subject) => `brans:${subject.id}`,
             )
           : type.key,
@@ -595,6 +599,20 @@ export function TargetsPanel({
                     {denemeItems.map((row) => {
                       const isBrans = row.denemeKey.startsWith("brans:");
                       const used = usedDenemeKeys(row.uid);
+                      const rawBransId = isBrans
+                        ? row.denemeKey.slice("brans:".length)
+                        : "";
+                      const currentBransId = isBrans
+                        ? (canonicalBransSubjectId(rawBransId) ?? rawBransId)
+                        : "";
+                      const currentBransName =
+                        bransSubjects.find(
+                          (subject) => subject.id === currentBransId,
+                        )?.name ?? currentBransId;
+                      const currentBransSelectable =
+                        bransSelectableSubjects.some(
+                          (subject) => subject.id === currentBransId,
+                        );
                       return (
                         <li
                           key={row.uid}
@@ -612,7 +630,7 @@ export function TargetsPanel({
                                   changeDenemeKey(
                                     row.uid,
                                     e.target.value === "brans"
-                                      ? `brans:${bransSubjects[0].id}`
+                                      ? `brans:${bransSelectableSubjects[0].id}`
                                       : e.target.value,
                                   )
                                 }
@@ -642,8 +660,10 @@ export function TargetsPanel({
                                 <select
                                   aria-label="Branş dersi"
                                   value={
-                                    row.denemeKey.slice("brans:".length) ||
-                                    bransSubjects[0].id
+                                    currentBransSelectable
+                                      ? currentBransId
+                                      : rawBransId ||
+                                        bransSelectableSubjects[0].id
                                   }
                                   onChange={(e) =>
                                     changeDenemeKey(
@@ -653,10 +673,25 @@ export function TargetsPanel({
                                   }
                                   className="h-11 w-full rounded-xl border border-gray-200 bg-white px-2.5 text-sm font-semibold text-gray-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-200 touch-manipulation"
                                 >
-                                  {bransSubjects.map((subject) => (
-                                    <option key={subject.id} value={subject.id}>
-                                      {subject.name}
+                                  {isBrans && !currentBransSelectable ? (
+                                    <option value={rawBransId}>
+                                      {currentBransName} (eski kayıt)
                                     </option>
+                                  ) : null}
+                                  {bransSubjectGroups.map((group) => (
+                                    <optgroup
+                                      key={group.key}
+                                      label={group.label}
+                                    >
+                                      {group.subjects.map((subject) => (
+                                        <option
+                                          key={subject.id}
+                                          value={subject.id}
+                                        >
+                                          {subject.name}
+                                        </option>
+                                      ))}
+                                    </optgroup>
                                   ))}
                                 </select>
                               </div>

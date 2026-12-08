@@ -12,9 +12,10 @@ import {
 import {
   DAY_LABELS,
   DAY_LONG_LABELS,
+  PLAN_FORMAT_META,
   TASK_META,
+  comparePlanSlots,
   formatWeekRange,
-  parseMinutes,
 } from "@/lib/study-plan-meta";
 
 interface StudentStudyPlanProps {
@@ -34,14 +35,16 @@ export function StudentStudyPlan({
 }: StudentStudyPlanProps) {
   const [activeDay, setActiveDay] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
-  const [slots, setSlots] = useState(plan.slots);
+  const [slots, setSlots] = useState<WeeklyStudyPlanView["slots"]>(
+    () => plan.slots ?? [],
+  );
   const [pendingIds, setPendingIds] = useState<Set<string>>(
     () => new Set<string>(),
   );
   const printRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setSlots(plan.slots);
+    setSlots(plan.slots ?? []);
   }, [plan.slots]);
 
   const handlePrint = useReactToPrint({
@@ -51,21 +54,24 @@ export function StudentStudyPlan({
   });
 
   const totalQuestions = slots.reduce(
-    (sum, slot) => sum + slot.questionCount,
+    (sum, slot) => sum + (slot.questionCount ?? 0),
     0,
   );
   const completedCount = slots.filter((slot) => slot.isCompleted).length;
   const completionPercent =
     slots.length > 0 ? Math.round((completedCount / slots.length) * 100) : 0;
-  const daySlots = useMemo(
-    () =>
-      slots
-        .filter((slot) => slot.dayIndex === activeDay)
-        .sort(
-          (a, b) => parseMinutes(a.startTime) - parseMinutes(b.startTime),
-        ),
-    [slots, activeDay],
-  );
+  const planFormat: WeeklyStudyPlanView["planFormat"] =
+    plan.planFormat === "daily" || plan.planFormat === "weekly"
+      ? plan.planFormat
+      : "hourly";
+  const teacherNote = (plan.teacherNote ?? "").trim();
+  const visibleSlots = useMemo(() => {
+    const list =
+      planFormat === "weekly"
+        ? slots
+        : slots.filter((slot) => (slot.dayIndex ?? -1) === activeDay);
+    return [...list].sort(comparePlanSlots);
+  }, [slots, activeDay, planFormat]);
 
   async function handleToggle(slotId: string, completed: boolean) {
     if (readOnly || pendingIds.has(slotId)) return;
@@ -164,43 +170,51 @@ export function StudentStudyPlan({
         </div>
       </div>
 
-      <div className="mt-3 flex gap-1 overflow-x-auto pb-1">
-        {DAY_LABELS.map((label, index) => {
-          const count = slots.filter(
-            (slot) => slot.dayIndex === index,
-          ).length;
-          return (
-            <button
-              key={label}
-              type="button"
-              onClick={() => setActiveDay(index)}
-              className={`flex h-10 min-w-[3.5rem] flex-1 flex-col items-center justify-center rounded-lg px-2 text-[11px] font-bold transition touch-manipulation ${
-                activeDay === index
-                  ? "bg-indigo-600 text-white"
-                  : "bg-gray-50 text-gray-600"
-              }`}
-            >
-              {label}
-              <span
-                className={`text-[9px] font-semibold ${
-                  activeDay === index ? "text-indigo-100" : "text-gray-400"
+      {planFormat !== "weekly" ? (
+        <div className="mt-3 flex gap-1 overflow-x-auto pb-1">
+          {DAY_LABELS.map((label, index) => {
+            const count = slots.filter(
+              (slot) => (slot.dayIndex ?? -1) === index,
+            ).length;
+            return (
+              <button
+                key={label}
+                type="button"
+                onClick={() => setActiveDay(index)}
+                className={`flex h-10 min-w-[3.5rem] flex-1 flex-col items-center justify-center rounded-lg px-2 text-[11px] font-bold transition touch-manipulation ${
+                  activeDay === index
+                    ? "bg-indigo-600 text-white"
+                    : "bg-gray-50 text-gray-600"
                 }`}
               >
-                {count} etüt
-              </span>
-            </button>
-          );
-        })}
-      </div>
+                {label}
+                <span
+                  className={`text-[9px] font-semibold ${
+                    activeDay === index ? "text-indigo-100" : "text-gray-400"
+                  }`}
+                >
+                  {count} etüt
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="mt-3 rounded-lg bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700">
+          🎯 Haftalık program: gün ve saat yok, tek görev listesi.
+        </p>
+      )}
 
       <div className="mt-2.5 space-y-2">
-        {daySlots.length === 0 ? (
+        {visibleSlots.length === 0 ? (
           <p className="rounded-xl bg-gray-50 px-3 py-4 text-center text-sm font-medium text-gray-500">
-            {DAY_LONG_LABELS[activeDay]} için etüt yok.
+            {planFormat === "weekly"
+              ? "Bu hafta için görev yok."
+              : `${DAY_LONG_LABELS[activeDay] ?? "Bugün"} için etüt yok.`}
           </p>
         ) : (
-          daySlots.map((slot) => {
-            const meta = TASK_META[slot.taskType];
+          visibleSlots.map((slot) => {
+            const meta = TASK_META[slot.taskType] ?? TASK_META.konu;
             return (
               <div
                 key={slot.id}
@@ -235,9 +249,11 @@ export function StudentStudyPlan({
                   )}
                 </button>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-lg bg-gray-900 px-2 py-1 text-[11px] font-bold text-white">
-                    {slot.startTime}–{slot.endTime}
-                  </span>
+                  {planFormat === "hourly" && slot.startTime && slot.endTime ? (
+                    <span className="rounded-lg bg-gray-900 px-2 py-1 text-[11px] font-bold text-white">
+                      {slot.startTime ?? ""}–{slot.endTime ?? ""}
+                    </span>
+                  ) : null}
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${meta.chip}`}
                   >
@@ -277,13 +293,13 @@ export function StudentStudyPlan({
         )}
       </div>
 
-      {plan.teacherNote.trim() ? (
+      {teacherNote ? (
         <div className="mt-3 rounded-xl bg-blue-50 px-3 py-2.5">
           <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700">
             Öğretmen Notu
           </p>
           <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-blue-950">
-            {plan.teacherNote}
+            {teacherNote}
           </p>
         </div>
       ) : null}
@@ -353,78 +369,143 @@ export function StudentStudyPlan({
                     Haftalık Ders Çalışma Programım
                   </h1>
                   <p className="text-xs font-semibold text-gray-500">
-                    {formatWeekRange(weekStart)} · {plan.slots.length} etüt ·{" "}
-                    {totalQuestions} soru
+                    {formatWeekRange(weekStart)} · {slots.length} etüt ·{" "}
+                    {totalQuestions} soru ·{" "}
+                    {PLAN_FORMAT_META[planFormat]?.label ?? "Program"}
                   </p>
                 </div>
               </div>
 
-              <div className="mt-3 grid grid-cols-7 gap-1.5">
-                {DAY_LABELS.map((label, dayIndex) => {
-                  const items = plan.slots
-                    .filter((slot) => slot.dayIndex === dayIndex)
-                    .sort(
-                      (a, b) =>
-                        parseMinutes(a.startTime) -
-                        parseMinutes(b.startTime),
-                    );
-                  return (
-                    <div
-                      key={label}
-                      className="overflow-hidden rounded-lg border border-gray-300"
-                    >
-                      <div className="bg-indigo-700 px-1.5 py-1 text-center text-[11px] font-black text-white">
-                        {label}
-                      </div>
-                      <div className="space-y-1 p-1">
-                        {items.length === 0 ? (
-                          <p className="py-3 text-center text-[9px] font-medium text-gray-400">
-                            Etüt yok
-                          </p>
-                        ) : (
-                          items.map((slot) => {
-                            const meta = TASK_META[slot.taskType];
-                            return (
-                              <div
-                                key={slot.id}
-                                style={{
-                                  backgroundColor: meta.tint,
-                                  borderColor: meta.border,
-                                }}
-                                className="rounded-md border px-1 py-1"
-                              >
-                                <p className="text-[8.5px] font-black text-gray-700">
-                                  {slot.startTime}–{slot.endTime}
-                                </p>
-                                <p className="text-[9px] font-bold leading-tight text-gray-900">
-                                  {meta.icon} {slot.subjectName}
-                                </p>
-                                {slot.topicName ? (
-                                  <p className="text-[8px] leading-tight text-gray-600">
-                                    {slot.topicName}
+              {planFormat === "weekly" ? (
+                <div className="mt-3 overflow-hidden rounded-lg border border-gray-300">
+                  <div className="bg-indigo-700 px-2 py-1.5 text-[11px] font-black text-white">
+                    Haftalık Görev Listesi
+                  </div>
+                  <table className="w-full border-collapse text-[10px]">
+                    <thead>
+                      <tr className="bg-indigo-50 text-indigo-800">
+                        <th className="w-8 border-b border-gray-300 px-2 py-1 text-center font-bold">
+                          #
+                        </th>
+                        <th className="border-b border-gray-300 px-2 py-1 text-left font-bold">
+                          Görev Türü
+                        </th>
+                        <th className="border-b border-gray-300 px-2 py-1 text-left font-bold">
+                          Ders
+                        </th>
+                        <th className="border-b border-gray-300 px-2 py-1 text-left font-bold">
+                          Konu
+                        </th>
+                        <th className="border-b border-gray-300 px-2 py-1 text-center font-bold">
+                          Soru
+                        </th>
+                        <th className="w-10 border-b border-gray-300 px-2 py-1 text-center font-bold">
+                          Tik
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...slots]
+                        .sort(comparePlanSlots)
+                        .map((slot, index) => {
+                          const meta = TASK_META[slot.taskType] ?? TASK_META.konu;
+                          return (
+                            <tr key={slot.id} className="break-inside-avoid">
+                              <td className="border-b border-gray-200 px-2 py-1 text-center font-bold text-gray-500">
+                                {index + 1}
+                              </td>
+                              <td className="border-b border-gray-200 px-2 py-1 text-gray-700">
+                                {meta.icon} {meta.label}
+                              </td>
+                              <td className="border-b border-gray-200 px-2 py-1 font-bold text-gray-900">
+                                {slot.subjectName}
+                              </td>
+                              <td className="border-b border-gray-200 px-2 py-1 text-gray-700">
+                                {slot.topicName ?? "—"}
+                              </td>
+                              <td className="border-b border-gray-200 px-2 py-1 text-center font-bold text-gray-800">
+                                {slot.questionCount > 0
+                                  ? slot.questionCount
+                                  : "—"}
+                              </td>
+                              <td className="border-b border-gray-200 px-2 py-1 text-center">
+                                <span className="inline-block h-4 w-4 rounded-[3px] border border-gray-500 bg-white align-middle" />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="mt-3 grid grid-cols-7 gap-1.5">
+                  {DAY_LABELS.map((label, dayIndex) => {
+                    const items = [...slots]
+                      .filter((slot) => (slot.dayIndex ?? -1) === dayIndex)
+                      .sort(comparePlanSlots);
+                    return (
+                      <div
+                        key={label}
+                        className="overflow-hidden rounded-lg border border-gray-300"
+                      >
+                        <div className="bg-indigo-700 px-1.5 py-1 text-center text-[11px] font-black text-white">
+                          {label}
+                        </div>
+                        <div className="space-y-1 p-1">
+                          {items.length === 0 ? (
+                            <p className="py-3 text-center text-[9px] font-medium text-gray-400">
+                              Etüt yok
+                            </p>
+                          ) : (
+                            items.map((slot) => {
+                              const meta = TASK_META[slot.taskType] ?? TASK_META.konu;
+                              return (
+                                <div
+                                  key={slot.id}
+                                  style={{
+                                    backgroundColor: meta.tint,
+                                    borderColor: meta.border,
+                                  }}
+                                  className="rounded-md border px-1 py-1"
+                                >
+                                  {planFormat === "hourly" &&
+                                  slot.startTime &&
+                                  slot.endTime ? (
+                                    <p className="text-[8.5px] font-black text-gray-700">
+                                      {slot.startTime ?? ""}–
+                                      {slot.endTime ?? ""}
+                                    </p>
+                                  ) : null}
+                                  <p className="text-[9px] font-bold leading-tight text-gray-900">
+                                    {meta.icon} {slot.subjectName}
                                   </p>
-                                ) : null}
-                                <p className="text-[8px] font-semibold text-gray-500">
-                                  {slot.questionCount > 0
-                                    ? `${slot.questionCount} soru`
-                                    : meta.label}
-                                </p>
-                              </div>
-                            );
-                          })
-                        )}
+                                  {slot.topicName ? (
+                                    <p className="text-[8px] leading-tight text-gray-600">
+                                      {slot.topicName}
+                                    </p>
+                                  ) : null}
+                                  <p className="text-[8px] font-semibold text-gray-500">
+                                    {slot.questionCount > 0
+                                      ? `${slot.questionCount} soru`
+                                      : meta.label}
+                                  </p>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
 
-              {plan.teacherNote.trim() ? (
+              {teacherNote ? (
                 <p className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-[10px] font-medium text-gray-600">
                   <span className="font-bold text-gray-800">
                     Öğretmen notu:{" "}
                   </span>
-                  {plan.teacherNote}
+                  {teacherNote}
                 </p>
               ) : null}
             </div>

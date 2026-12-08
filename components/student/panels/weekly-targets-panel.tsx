@@ -29,39 +29,38 @@ type DenemeBundleResult = Awaited<
 type TargetItem = Extract<TargetsResult, { success: true }>["data"][number];
 
 function targetPercent(target: TargetItem): number {
-  return target.targetQuestionCount > 0
-    ? Math.min(
-        Math.round((target.solvedCount / target.targetQuestionCount) * 100),
-        100,
-      )
+  const targetCount = target?.targetQuestionCount ?? 0;
+  const solved = target?.solvedCount ?? 0;
+  return targetCount > 0
+    ? Math.min(Math.round((solved / targetCount) * 100), 100)
     : 0;
 }
 
 function TargetGoalCard({ target }: { target: TargetItem }) {
+  const targetCount = target?.targetQuestionCount ?? 0;
+  const solved = target?.solvedCount ?? 0;
+  const targetTopics = target?.targetTopics ?? [];
   const pct = targetPercent(target);
-  const reached = target.solvedCount >= target.targetQuestionCount;
-  const remaining = Math.max(
-    target.targetQuestionCount - target.solvedCount,
-    0,
-  );
+  const reached = solved >= targetCount;
+  const remaining = Math.max(targetCount - solved, 0);
 
   return (
     <div className="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-1.5">
           <span className="mt-0.5 shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600 ring-1 ring-indigo-100">
-            {target.examType}
+            {target?.examType ?? "TYT"}
           </span>
           <h3 className="min-w-0 break-words text-sm font-bold leading-tight text-gray-900">
-            {target.subjectName}
+            {target?.subjectName ?? "Ders"}
           </h3>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-0.5 leading-tight">
           <span className="whitespace-nowrap text-xs font-black text-gray-900">
-            {target.solvedCount}
+            {solved}
             <span className="font-bold text-gray-400">
               {" "}
-              / {target.targetQuestionCount}
+              / {targetCount}
             </span>
           </span>
           <span
@@ -83,19 +82,19 @@ function TargetGoalCard({ target }: { target: TargetItem }) {
         />
       </div>
 
-      {target.targetTopics.length > 0 ? (
+      {targetTopics.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {target.targetTopics.map((topic) => (
+          {targetTopics.map((topic, topicIndex) => (
             <span
-              key={topic.topicId}
+              key={topic?.topicId ?? topicIndex}
               className={`max-w-full rounded-full px-2 py-0.5 text-xs font-semibold leading-snug ${
-                topic.solved
+                topic?.solved
                   ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
                   : "bg-gray-50 text-gray-600 ring-1 ring-gray-200"
               }`}
             >
-              {topic.solved ? "✓ " : ""}
-              {topic.topicName}
+              {topic?.solved ? "✓ " : ""}
+              {topic?.topicName ?? ""}
             </span>
           ))}
         </div>
@@ -246,10 +245,10 @@ export function WeeklyTargetsPanel() {
       : null;
   const denemeTargets = denemeBundle?.targets ?? [];
   const totalTarget = targets
-    ? targets.reduce((sum, t) => sum + t.targetQuestionCount, 0)
+    ? targets.reduce((sum, t) => sum + (t?.targetQuestionCount ?? 0), 0)
     : 0;
   const totalSolved = targets
-    ? targets.reduce((sum, t) => sum + t.solvedCount, 0)
+    ? targets.reduce((sum, t) => sum + (t?.solvedCount ?? 0), 0)
     : 0;
   const totalPct =
     totalTarget > 0
@@ -259,11 +258,13 @@ export function WeeklyTargetsPanel() {
 
   const targetList = targets ?? [];
   const activeTargets = targetList
-    .filter((t) => t.solvedCount < t.targetQuestionCount)
+    .filter((t) => (t?.solvedCount ?? 0) < (t?.targetQuestionCount ?? 0))
     .sort((a, b) => targetPercent(a) - targetPercent(b));
   const doneTargets = targetList
-    .filter((t) => t.solvedCount >= t.targetQuestionCount)
-    .sort((a, b) => a.subjectName.localeCompare(b.subjectName, "tr"));
+    .filter((t) => (t?.solvedCount ?? 0) >= (t?.targetQuestionCount ?? 0))
+    .sort((a, b) =>
+      (a?.subjectName ?? "").localeCompare(b?.subjectName ?? "", "tr"),
+    );
 
   return (
     <>
@@ -283,8 +284,7 @@ export function WeeklyTargetsPanel() {
             <div className="flex items-center justify-between gap-2 text-xs font-semibold">
               <span className="text-gray-500">Deneme Hedefleri</span>
               <span className="shrink-0 text-gray-900">
-                {denemeBundle !== null ? denemeBundle.attempts.length : 0}{" "}
-                deneme çözüldü
+                {denemeBundle?.attempts?.length ?? 0} deneme çözüldü
               </span>
             </div>
             <ul className="mt-3 space-y-3">
@@ -331,7 +331,7 @@ export function WeeklyTargetsPanel() {
           </section>
         ) : null}
 
-        {studyPlan && studyPlan.slots.length > 0 ? (
+        {studyPlan && (studyPlan.slots?.length ?? 0) > 0 ? (
           <StudentStudyPlan
             plan={studyPlan}
             weekStart={weekStart}

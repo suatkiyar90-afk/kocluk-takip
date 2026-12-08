@@ -13,6 +13,7 @@ import {
   users,
   weeklyStudyPlans,
   weeklyTargets,
+  type StudyPlanFormat,
   type StudyPlanSlot,
   type StudyPlanTaskType,
 } from "@/db/schema";
@@ -46,6 +47,12 @@ import {
   type FocusMode,
   type IntensityTier,
 } from "@/lib/study-plan-intensity";
+import {
+  DEFAULT_TYT_AYT_RATIO,
+  aytShareForRatio,
+  comparePlanSlots,
+  type TytAytRatio,
+} from "@/lib/study-plan-meta";
 import { sendPushNotification } from "@/lib/web-push-helper";
 import {
   buildSlotProgressNotification,
@@ -57,6 +64,14 @@ import {
   canStaffAccessStudent,
   type StaffRole,
 } from "@/lib/student-access";
+import {
+  indexWeeklyTopicProgress,
+  loadWeeklyTopicProgressHistory,
+  lookupWeeklyTopicProgress,
+  safeSyncWeeklyTopicProgress,
+  type WeeklyTopicProgressIndex,
+} from "@/lib/weekly-topic-progress";
+import { evaluateTopicHistory } from "@/lib/topic-progress-harmony";
 
 export type StudyPlanActionResult<T> =
   | { success: true; data: T }
@@ -101,6 +116,8 @@ export interface GeneratedStudyPlan {
   intensity: IntensityTier;
   focusMode: FocusMode;
   mockExamDayIndex: number | null;
+  planFormat: StudyPlanFormat;
+  tytAytRatio: TytAytRatio;
   slots: StudyPlanSlot[];
   summary: StudyPlanSummary;
   denemeAnalysis: DenemeSubjectAnalysis[];
@@ -119,6 +136,7 @@ export interface WorkloadRecommendation {
 export interface WeeklyStudyPlanView {
   weekStart: string;
   slots: StudyPlanSlot[];
+  planFormat: StudyPlanFormat;
   teacherNote: string;
   isApproved: boolean;
   updatedAt: string | null;
@@ -134,6 +152,16 @@ export interface SavedStudyPlanResult {
 const timeSchema = z
   .string()
   .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Saat biçimi geçersiz (Örn. 18:00).");
+
+const planFormatSchema = z.enum(["hourly", "daily", "weekly"]);
+
+const tytAytRatioSchema = z.union([
+  z.literal(100),
+  z.literal(70),
+  z.literal(50),
+  z.literal(30),
+  z.literal(0),
+]);
 
 const generatePlanSchema = z.object({
   studentId: z.string().uuid("Geçerli bir öğrenci seçin."),
@@ -151,6 +179,10 @@ const generatePlanSchema = z.object({
     .enum(["topic_heavy", "balanced", "question_heavy"])
     .optional(),
   mockExamDayIndex: z.number().int().min(0).max(6).nullable().optional(),
+  /** Saatli / günlük / haftalık plan biçimi. */
+  planFormat: planFormatSchema.optional(),
+  /** TYT yüzdesi: 100, 70, 50, 30 veya 0. */
+  tytAytRatio: tytAytRatioSchema.optional(),
   /** Geçen haftanın tamamlanmayan etüt/konularını önceliklendir. */
   carryOver: z.boolean().optional(),
 });
@@ -158,9 +190,9 @@ const generatePlanSchema = z.object({
 const slotSchema = z
   .object({
     id: z.string().trim().min(1).max(80),
-    dayIndex: z.number().int().min(0).max(6),
-    startTime: timeSchema,
-    endTime: timeSchema,
+    dayIndex: z.number().int().min(0).max(6).optional(),
+    startTime: timeSchema.optional(),
+    endTime: timeSchema.optional(),
     taskType: z.enum(["konu", "soru", "tekrar", "rutin", "deneme"]),
     examType: z.enum(["TYT", "AYT", "YDT"]),
     subjectId: z.string().trim().min(1).max(60),
@@ -189,17 +221,49 @@ const slotSchema = z
     }),
   );
 
-const savePlanSchema = z.object({
-  studentId: z.string().uuid("Geçerli bir öğrenci seçin."),
-  weekStart: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Hafta başlangıcı geçersiz.")
-    .optional(),
-  teacherNote: z.string().max(2000).optional(),
-  slots: z
-    .array(slotSchema)
-    .max(200, "Bir hafta için en fazla 200 etüt eklenebilir."),
-});
+const savePlanSchema = z
+  .object({
+    studentId: z.string().uuid("Geçerli bir öğrenci seçin."),
+    weekStart: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Hafta başlangıcı geçersiz.")
+      .optional(),
+    planFormat: planFormatSchema.optional(),
+    teacherNote: z.string().max(2000).optional(),
+    slots: z
+      .array(slotSchema)
+      .max(200, "Bir hafta için en fazla 200 etüt eklenebilir."),
+  })
+  .superRefine((data, ctx) => {
+    const format = data.planFormat ?? "hourly";
+    if (format === "weekly") return;
+
+    data.slots.forEach((slot, index) => {
+      if (slot.dayIndex === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["slots", index, "dayIndex"],
+          message: "Bu plan biçiminde her görev bir güne atanmalı.",
+        });
+      }
+      if (format !== "hourly") return;
+      if (!slot.startTime || !slot.endTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["slots", index, "startTime"],
+          message: "Saatli planda başlangıç ve bitiş saati zorunlu.",
+        });
+        return;
+      }
+      if (parseTime(slot.startTime) >= parseTime(slot.endTime)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["slots", index, "endTime"],
+          message: `"${slot.startTime} - ${slot.endTime}" saat aralığı geçersiz.`,
+        });
+      }
+    });
+  });
 
 async function getTeacherId(): Promise<
   | { ok: true; teacherId: string; role: StaffRole }
@@ -436,6 +500,10 @@ interface BuildTasksInput {
   carriedTopicIds: Set<number>;
   /** Öğrencinin aktif alanı; alan önceliği puanlamasında kullanılır. */
   studyField: StudyField;
+  /** Son 4 haftanın konu gelişimi (ders + konu anahtarına göre indeksli). */
+  weeklyProgressIndex: WeeklyTopicProgressIndex;
+  /** Planın hazırlandığı hafta; "kaç hafta önce" hesabında kullanılır. */
+  referenceWeekStart: string;
 }
 
 function daysBetweenISO(fromISO: string, toISO: string): number {
@@ -500,6 +568,16 @@ function buildTaskCandidates(input: BuildTasksInput): TaskCandidate[] {
       priorityLevel: analysis?.priorityLevel ?? null,
       statusLabel: analysis?.statusLabel ?? null,
       avgRecentQuestions: avg,
+    });
+    const topicHistory = evaluateTopicHistory({
+      entries: lookupWeeklyTopicProgress(
+        input.weeklyProgressIndex,
+        topic.examType,
+        topic.subjectName,
+        topic.topicName,
+      ),
+      referenceWeekStart: input.referenceWeekStart,
+      analysis,
     });
 
     // EA alanında garanti olmayan TYT Fen konuları plana hiç girmez.
@@ -578,6 +656,28 @@ function buildTaskCandidates(input: BuildTasksInput): TaskCandidate[] {
               : "soru";
       }
       score += (analysis.priorityLevel === 1 ? 70 : 45) + analysis.lostPoints;
+    }
+
+    // Haftalık gelişim harmanlaması:
+    // - Son 2 haftada başarıyla tamamlanan konu soğumaya girer (-65).
+    // - Geçen hafta yarım kalan / doğruluğu düşük konu pekiştirmeye kalır.
+    // - 3+ hafta önce çalışılıp analizde hâlâ öncelikli konu tekrar bonusu alır.
+    score += topicHistory.scoreDelta;
+    if (topicHistory.needsReinforcement) {
+      highPriority = true;
+      if (taskType === null) {
+        taskType = status === "bitti" ? "tekrar" : "soru";
+      } else if (taskType === "konu") {
+        taskType = "soru";
+      }
+      reason = reason
+        ? `⚠️ Pekiştirme • ${reason}`
+        : "⚠️ Pekiştirme • Geçen hafta tamamlanmadı";
+    }
+    if (topicHistory.spacedRepetition) {
+      reason = reason
+        ? `🔁 Aralıklı tekrar • ${reason}`
+        : "🔁 Aralıklı tekrar";
     }
 
     if (taskType === null && isCarryover) {
@@ -710,7 +810,10 @@ export async function generateAutoStudyPlan(
     focusMode = "balanced",
     mockExamDayIndex = null,
     carryOver = true,
+    planFormat = "hourly",
+    tytAytRatio = DEFAULT_TYT_AYT_RATIO,
   } = parsed.data;
+  const nonTytShare = aytShareForRatio(tytAytRatio);
   const weekStart = parseMonday(parsed.data.weekStart);
   const profile = INTENSITY_PROFILES[intensity];
   const previousWeekStart = addDaysISO(weekStart, -7);
@@ -725,14 +828,14 @@ export async function generateAutoStudyPlan(
   const weekendStart = parsed.data.weekendStart ?? defaultWeekendStart;
   const weekendEnd = parsed.data.weekendEnd ?? defaultWeekendEnd;
 
-  if (!validateTimeRange(weekdayStart, weekdayEnd)) {
+  if (planFormat === "hourly" && !validateTimeRange(weekdayStart, weekdayEnd)) {
     return {
       success: false,
       status: "VALIDATION_FAILED",
       message: "Hafta içi bitiş saati başlangıçtan sonra olmalı.",
     };
   }
-  if (!validateTimeRange(weekendStart, weekendEnd)) {
+  if (planFormat === "hourly" && !validateTimeRange(weekendStart, weekendEnd)) {
     return {
       success: false,
       status: "VALIDATION_FAILED",
@@ -758,6 +861,7 @@ export async function generateAutoStudyPlan(
       previousEntryRows,
       previousPlanRows,
       analysisPlan,
+      weeklyProgressRows,
     ] = await Promise.all([
         db
           .select({ studyField: users.studyField })
@@ -822,6 +926,11 @@ export async function generateAutoStudyPlan(
           )
           .limit(1),
         loadLatestAnalysisPlan(studentId),
+        loadWeeklyTopicProgressHistory({
+          studentId,
+          referenceWeekStart: weekStart,
+          weeks: 4,
+        }),
       ]);
 
     if (profileRows.length === 0) {
@@ -926,6 +1035,8 @@ export async function generateAutoStudyPlan(
       }
     }
 
+    const weeklyProgressIndex = indexWeeklyTopicProgress(weeklyProgressRows);
+
     const candidates = buildTaskCandidates({
       topics: topicRows as TopicRow[],
       statusByTopic,
@@ -938,6 +1049,8 @@ export async function generateAutoStudyPlan(
       focusMode,
       carriedTopicIds,
       studyField,
+      weeklyProgressIndex,
+      referenceWeekStart: weekStart,
     });
 
     if (candidates.length === 0) {
@@ -1075,12 +1188,33 @@ export async function generateAutoStudyPlan(
         ? []
         : buildCategoryPlan(academicCapacity, topicShareForFocus(focusMode));
 
+    // TYT / AYT ağırlığını toplam plan üzerinden hedefler. Günlük rutin ve
+    // sabit etütler de TYT tarafına sayılır; kalan akademik bloklar orana göre
+    // AYT (veya DIL için YDT) ve TYT arasında dağıtılır.
+    const totalPlannedBlocks = blocksByDay.reduce(
+      (sum, blocks) => sum + blocks.length,
+      0,
+    );
+    let fixedNonTytCount = 0;
+    for (const seeds of fixedByDay.values()) {
+      for (const seed of seeds.values()) {
+        if (seed.examType !== "TYT") fixedNonTytCount += 1;
+      }
+    }
+    const targetNonTytTotal = Math.round(totalPlannedBlocks * nonTytShare);
+    const targetNonTytAcademic = Math.max(
+      0,
+      Math.min(academicCapacity, targetNonTytTotal - fixedNonTytCount),
+    );
+    const targetTytAcademic = academicCapacity - targetNonTytAcademic;
+
     const used = new Set<string>();
     const usedBySubject = new Map<string, number>();
-    const aytCountByDay = new Array<number>(7).fill(0);
     const slots: StudyPlanSlot[] = [];
     let slotSequence = 0;
     let academicPlanIndex = 0;
+    let assignedNonTytAcademic = 0;
+    let assignedTytAcademic = 0;
 
     const nextSlotId = (dayIndex: number): string => {
       slotSequence += 1;
@@ -1090,7 +1224,8 @@ export async function generateAutoStudyPlan(
     const pickTask = (
       dayIndex: number,
       previousSubjectId: string | null,
-      desiredCategory?: "topic" | "question",
+      desiredCategory: "topic" | "question" | undefined,
+      preferredNonTyt: boolean | null,
     ): TaskCandidate | null => {
       const available = candidates.filter((task) => {
         if (used.has(task.key)) return false;
@@ -1123,9 +1258,11 @@ export async function generateAutoStudyPlan(
         if (categoryMatches.length > 0) pool = categoryMatches;
       }
 
-      const nonAyt = pool.filter((task) => task.examType !== "AYT");
-      if (aytCountByDay[dayIndex] >= 1 && nonAyt.length > 0) {
-        pool = nonAyt;
+      if (preferredNonTyt !== null) {
+        const examMatches = pool.filter(
+          (task) => (task.examType !== "TYT") === preferredNonTyt,
+        );
+        if (examMatches.length > 0) pool = examMatches;
       }
 
       const varied = pool.filter(
@@ -1180,7 +1317,29 @@ export async function generateAutoStudyPlan(
             : undefined;
         academicPlanIndex += 1;
 
-        const task = pickTask(dayIndex, previousSubjectId, desiredCategory);
+        const nonTytDeficit = targetNonTytAcademic - assignedNonTytAcademic;
+        const tytDeficit = targetTytAcademic - assignedTytAcademic;
+        let preferredNonTyt: boolean | null = null;
+        if (targetNonTytAcademic <= 0) {
+          preferredNonTyt = false;
+        } else if (targetTytAcademic <= 0) {
+          preferredNonTyt = true;
+        } else if (nonTytDeficit <= 0) {
+          preferredNonTyt = false;
+        } else if (tytDeficit <= 0) {
+          preferredNonTyt = true;
+        } else {
+          preferredNonTyt =
+            nonTytDeficit / targetNonTytAcademic >=
+            tytDeficit / targetTytAcademic;
+        }
+
+        const task = pickTask(
+          dayIndex,
+          previousSubjectId,
+          desiredCategory,
+          preferredNonTyt,
+        );
         if (!task) continue;
 
         used.add(task.key);
@@ -1188,8 +1347,10 @@ export async function generateAutoStudyPlan(
           task.subjectId,
           (usedBySubject.get(task.subjectId) ?? 0) + 1,
         );
-        if (task.examType === "AYT") {
-          aytCountByDay[dayIndex] += 1;
+        if (task.examType === "TYT") {
+          assignedTytAcademic += 1;
+        } else {
+          assignedNonTytAcademic += 1;
         }
 
         let taskType = task.taskType;
@@ -1254,21 +1415,36 @@ export async function generateAutoStudyPlan(
       }
     }
 
-    slots.sort(
-      (a, b) =>
-        a.dayIndex - b.dayIndex ||
-        parseTime(a.startTime) - parseTime(b.startTime),
-    );
+    slots.sort(comparePlanSlots);
 
     if (slots.length === 0) {
       return {
         success: false,
         status: "VALIDATION_FAILED",
-        message: "Seçilen saat aralıklarında etüt oluşturulamadı.",
+        message:
+          planFormat === "hourly"
+            ? "Seçilen saat aralıklarında etüt oluşturulamadı."
+            : "Bu plan biçimi için görev oluşturulamadı.",
       };
     }
 
-    const summary = summarize(slots);
+    const formattedSlots: StudyPlanSlot[] = slots.map((slot) => {
+      if (planFormat === "weekly") {
+        return {
+          ...slot,
+          dayIndex: undefined,
+          startTime: undefined,
+          endTime: undefined,
+        };
+      }
+      if (planFormat === "daily") {
+        return { ...slot, startTime: undefined, endTime: undefined };
+      }
+      return slot;
+    });
+    formattedSlots.sort(comparePlanSlots);
+
+    const summary = summarize(formattedSlots);
     if (summary.totalQuestions < profile.minQuestions) {
       warnings.push(
         `Oluşturulan planda ${summary.totalQuestions} soru var; ${profile.label} seviye alt sınırı ${profile.minQuestions} soru. Daha uygun bir yoğunluk seçebilir veya etüt ekleyebilirsin.`,
@@ -1289,7 +1465,9 @@ export async function generateAutoStudyPlan(
         intensity,
         focusMode,
         mockExamDayIndex,
-        slots,
+        planFormat,
+        tytAytRatio,
+        slots: formattedSlots,
         summary,
         denemeAnalysis,
         warnings,
@@ -1305,6 +1483,118 @@ export async function generateAutoStudyPlan(
   }
 }
 
+const VALID_PLAN_TASK_TYPES: StudyPlanTaskType[] = [
+  "konu",
+  "soru",
+  "tekrar",
+  "rutin",
+  "deneme",
+];
+
+const VALID_PLAN_EXAM_TYPES: Array<StudyPlanSlot["examType"]> = [
+  "TYT",
+  "AYT",
+  "YDT",
+];
+
+const STORED_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Veritabanındaki eski/yeni plan JSON'ları farklı alan kümeleriyle yazılmış
+ * olabilir (saatli, günlük, haftalık). UI'ya gitmeden önce her etüdü güvenli
+ * ve eksiksiz bir `StudyPlanSlot` biçimine getirir. Eksik `dayIndex`,
+ * `startTime`, `endTime` alanları `undefined` olarak korunur.
+ */
+function normalizeStoredSlot(
+  raw: unknown,
+  index: number,
+): StudyPlanSlot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const slot = raw as Partial<StudyPlanSlot>;
+
+  const taskType = VALID_PLAN_TASK_TYPES.includes(
+    slot.taskType as StudyPlanTaskType,
+  )
+    ? (slot.taskType as StudyPlanTaskType)
+    : "konu";
+  const examType = VALID_PLAN_EXAM_TYPES.includes(
+    slot.examType as StudyPlanSlot["examType"],
+  )
+    ? (slot.examType as StudyPlanSlot["examType"])
+    : "TYT";
+
+  const dayIndex =
+    typeof slot.dayIndex === "number" &&
+    Number.isInteger(slot.dayIndex) &&
+    slot.dayIndex >= 0 &&
+    slot.dayIndex <= 6
+      ? slot.dayIndex
+      : undefined;
+
+  const startTime =
+    typeof slot.startTime === "string" && STORED_TIME_PATTERN.test(slot.startTime)
+      ? slot.startTime
+      : undefined;
+  const endTime =
+    typeof slot.endTime === "string" && STORED_TIME_PATTERN.test(slot.endTime)
+      ? slot.endTime
+      : undefined;
+
+  const questionCount =
+    typeof slot.questionCount === "number" &&
+    Number.isFinite(slot.questionCount) &&
+    slot.questionCount >= 0
+      ? Math.round(slot.questionCount)
+      : 0;
+
+  return {
+    id:
+      typeof slot.id === "string" && slot.id.trim().length > 0
+        ? slot.id
+        : `slot-${index + 1}`,
+    dayIndex,
+    startTime,
+    endTime,
+    taskType,
+    examType,
+    subjectId:
+      typeof slot.subjectId === "string" && slot.subjectId.trim().length > 0
+        ? slot.subjectId
+        : "diger",
+    subjectName:
+      typeof slot.subjectName === "string" && slot.subjectName.trim().length > 0
+        ? slot.subjectName
+        : "Ders",
+    topicId:
+      typeof slot.topicId === "number" &&
+      Number.isInteger(slot.topicId) &&
+      slot.topicId > 0
+        ? slot.topicId
+        : null,
+    topicName:
+      typeof slot.topicName === "string" && slot.topicName.trim().length > 0
+        ? slot.topicName
+        : null,
+    questionCount,
+    note: typeof slot.note === "string" ? slot.note : "",
+    recommendationReason:
+      typeof slot.recommendationReason === "string" &&
+      slot.recommendationReason.trim().length > 0
+        ? slot.recommendationReason
+        : undefined,
+    isCompleted: slot.isCompleted === true,
+    completedAt:
+      typeof slot.completedAt === "string" ? slot.completedAt : null,
+  };
+}
+
+function normalizeStoredSlots(raw: unknown): StudyPlanSlot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((slot, index) => normalizeStoredSlot(slot, index))
+    .filter((slot): slot is StudyPlanSlot => slot !== null);
+}
+
 async function loadStudyPlan(
   studentId: string,
   weekStart: string,
@@ -1312,6 +1602,7 @@ async function loadStudyPlan(
   const rows = await db
     .select({
       slots: weeklyStudyPlans.slots,
+      planFormat: weeklyStudyPlans.planFormat,
       teacherNote: weeklyStudyPlans.teacherNote,
       isApproved: weeklyStudyPlans.isApproved,
       updatedAt: weeklyStudyPlans.updatedAt,
@@ -1330,9 +1621,13 @@ async function loadStudyPlan(
 
   return {
     weekStart,
-    slots: Array.isArray(row.slots) ? row.slots : [],
-    teacherNote: row.teacherNote,
-    isApproved: row.isApproved,
+    slots: normalizeStoredSlots(row.slots),
+    planFormat:
+      row.planFormat === "daily" || row.planFormat === "weekly"
+        ? row.planFormat
+        : "hourly",
+    teacherNote: typeof row.teacherNote === "string" ? row.teacherNote : "",
+    isApproved: row.isApproved === true,
     updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
   };
 }
@@ -1436,7 +1731,10 @@ export async function toggleStudyPlanSlotCompletion(
 
   try {
     const rows = await db
-      .select({ slots: weeklyStudyPlans.slots })
+      .select({
+        slots: weeklyStudyPlans.slots,
+        planFormat: weeklyStudyPlans.planFormat,
+      })
       .from(weeklyStudyPlans)
       .where(
         and(
@@ -1455,7 +1753,7 @@ export async function toggleStudyPlanSlotCompletion(
       };
     }
 
-    const slots = Array.isArray(row.slots) ? row.slots : [];
+    const slots = normalizeStoredSlots(row.slots);
     if (!slots.some((slot) => slot.id === parsed.data.slotId)) {
       return {
         success: false,
@@ -1484,6 +1782,12 @@ export async function toggleStudyPlanSlotCompletion(
             AND week_start_date = ${weekStart}`,
     );
 
+    // Etüt tamamlandığında/geri alındığında haftalık konu gelişimini güncelle.
+    await safeSyncWeeklyTopicProgress({
+      studentId: ctx.studentId,
+      weekStart,
+    });
+
     // Yalnızca güncel haftanın planında ve tamamlama işaretlendiğinde
     // danışman öğretmene ilerleme bildirimi gönder/güncelle.
     if (parsed.data.completed && weekStart === getCurrentWeekMonday()) {
@@ -1493,9 +1797,10 @@ export async function toggleStudyPlanSlotCompletion(
         Date.UTC(year, (month || 1) - 1, day || 1),
       ).getUTCDay();
       const todayIndex = (weekday + 6) % 7;
-      const todaySlots = updatedSlots.filter(
-        (slot) => slot.dayIndex === todayIndex,
-      );
+      const todaySlots =
+        row.planFormat === "weekly"
+          ? updatedSlots
+          : updatedSlots.filter((slot) => slot.dayIndex === todayIndex);
       const completedSlot = updatedSlots.find(
         (slot) => slot.id === parsed.data.slotId,
       );
@@ -1624,20 +1929,41 @@ export async function saveWeeklyStudyPlan(
 
   const { studentId } = parsed.data;
   const weekStart = parseMonday(parsed.data.weekStart);
+  const planFormat: StudyPlanFormat = parsed.data.planFormat ?? "hourly";
   const teacherNote = parsed.data.teacherNote?.trim() ?? "";
-  const slots: StudyPlanSlot[] = [...parsed.data.slots].sort(
-    (a, b) =>
-      a.dayIndex - b.dayIndex ||
-      parseTime(a.startTime) - parseTime(b.startTime),
-  );
+  const slots: StudyPlanSlot[] = parsed.data.slots
+    .map((slot) => {
+      if (planFormat === "weekly") {
+        return {
+          ...slot,
+          dayIndex: undefined,
+          startTime: undefined,
+          endTime: undefined,
+        };
+      }
+      if (planFormat === "daily") {
+        return { ...slot, startTime: undefined, endTime: undefined };
+      }
+      return slot;
+    })
+    .sort(comparePlanSlots);
 
-  for (const slot of slots) {
-    if (parseTime(slot.startTime) >= parseTime(slot.endTime)) {
-      return {
-        success: false,
-        status: "VALIDATION_FAILED",
-        message: `"${slot.startTime} - ${slot.endTime}" saat aralığı geçersiz.`,
-      };
+  if (planFormat === "hourly") {
+    for (const slot of slots) {
+      if (!slot.startTime || !slot.endTime) {
+        return {
+          success: false,
+          status: "VALIDATION_FAILED",
+          message: "Saatli planda başlangıç ve bitiş saati zorunlu.",
+        };
+      }
+      if (parseTime(slot.startTime) >= parseTime(slot.endTime)) {
+        return {
+          success: false,
+          status: "VALIDATION_FAILED",
+          message: `"${slot.startTime} - ${slot.endTime}" saat aralığı geçersiz.`,
+        };
+      }
     }
   }
 
@@ -1667,10 +1993,10 @@ export async function saveWeeklyStudyPlan(
 
     await db.transaction(async (tx) => {
       await tx.execute(
-        sql`INSERT INTO weekly_study_plans (student_id, teacher_id, week_start_date, slots, teacher_note, is_approved, updated_at)
-            VALUES (${studentId}, ${ctx.teacherId}, ${weekStart}, ${JSON.stringify(slots)}::jsonb, ${teacherNote}, false, now())
+        sql`INSERT INTO weekly_study_plans (student_id, teacher_id, week_start_date, slots, plan_format, teacher_note, is_approved, updated_at)
+            VALUES (${studentId}, ${ctx.teacherId}, ${weekStart}, ${JSON.stringify(slots)}::jsonb, ${planFormat}, ${teacherNote}, false, now())
             ON CONFLICT (student_id, week_start_date)
-            DO UPDATE SET teacher_id = EXCLUDED.teacher_id, slots = EXCLUDED.slots, teacher_note = EXCLUDED.teacher_note, is_approved = false, updated_at = now()`,
+            DO UPDATE SET teacher_id = EXCLUDED.teacher_id, slots = EXCLUDED.slots, plan_format = EXCLUDED.plan_format, teacher_note = EXCLUDED.teacher_note, is_approved = false, updated_at = now()`,
       );
 
       for (const [subjectId, entry] of bySubject) {

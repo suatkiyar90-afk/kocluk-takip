@@ -1,6 +1,10 @@
 import type { ExamType } from "@/components/quiz-entry/weekly-quiz-schema";
 import { netScore } from "@/components/quiz-entry/weekly-quiz-schema";
-import { getDenemeLabel, parseDenemeKey } from "@/lib/deneme";
+import {
+  canonicalDenemeKey,
+  getDenemeLabel,
+  parseDenemeKey,
+} from "@/lib/deneme";
 import {
   addDaysISO,
   isValidISODate,
@@ -417,7 +421,7 @@ export function buildDenemeAttemptRows(
     return {
       id: row.id,
       date: row.date,
-      denemeKey: row.denemeKey,
+      denemeKey: canonicalDenemeKey(row.denemeKey) ?? row.denemeKey,
       label: getDenemeLabel(row.denemeKey) ?? row.denemeKey,
       type: parsed?.type ?? "",
       correct: row.correct,

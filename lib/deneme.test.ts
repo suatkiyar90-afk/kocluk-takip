@@ -5,13 +5,18 @@ import {
   MAX_DENEME_TARGET_ROWS,
   MAX_WEEK_TARGET_COUNT,
   MIN_WEEK_TARGET_COUNT,
+  bransSubjectGroups,
   bransSubjects,
+  bransSelectableSubjects,
   buildDenemeKey,
+  canonicalBransSubjectId,
+  canonicalDenemeKey,
   computeDenemeProgress,
   denemeAttemptSchema,
   denemeTargetRowSchema,
   denemeTypeOptions,
   getDenemeLabel,
+  isSelectableBransSubject,
   isValidDenemeKey,
   mergeDenemeTargetRows,
   parseDenemeKey,
@@ -33,8 +38,8 @@ describe("deneme key yardımcıları", () => {
     });
   });
 
-  it("brans anahtarı12 ders için geçerlidir", () => {
-    expect(bransSubjects).toHaveLength(12);
+  it("brans anahtarı tüm dersler için geçerlidir", () => {
+    expect(bransSubjects).toHaveLength(16);
     for (const subject of bransSubjects) {
       const key = buildDenemeKey("brans", subject.id);
       expect(key).toBe(`brans:${subject.id}`);
@@ -44,6 +49,85 @@ describe("deneme key yardımcıları", () => {
         bransSubjectId: subject.id,
       });
     }
+  });
+
+  it("TYT ve AYT branş grupları ayrı listelenir", () => {
+    expect(bransSubjectGroups).toHaveLength(2);
+    expect(bransSubjectGroups[0].label).toBe("TYT Branş Denemeleri");
+    expect(bransSubjectGroups[0].subjects.map((s) => s.name)).toEqual([
+      "TYT Türkçe",
+      "TYT Matematik",
+      "TYT Geometri",
+      "TYT Sosyal Bilimler",
+      "TYT Fen Bilimleri",
+    ]);
+    expect(bransSubjectGroups[1].label).toBe("AYT Branş Denemeleri");
+    expect(bransSubjectGroups[1].subjects.map((s) => s.name)).toEqual([
+      "AYT Matematik",
+      "AYT Geometri",
+      "AYT Fizik",
+      "AYT Kimya",
+      "AYT Biyoloji",
+      "AYT Coğrafya",
+      "AYT Tarih",
+      "AYT Din Kültürü",
+      "AYT Felsefe Grubu",
+    ]);
+  });
+
+  it("TYT Sosyal ve Fen Bilimleri birleşik branşları etiketlenir", () => {
+    expect(getDenemeLabel("brans:sosyal")).toBe(
+      "TYT Sosyal Bilimler Branş Denemesi",
+    );
+    expect(getDenemeLabel("brans:fen")).toBe(
+      "TYT Fen Bilimleri Branş Denemesi",
+    );
+  });
+
+  it("eski branş kayıtlarını kanonik TYT/AYT karşılıklarına eşler", () => {
+    expect(canonicalBransSubjectId("matematik")).toBe("matematik");
+    expect(canonicalBransSubjectId("turkce")).toBe("turkce");
+    expect(canonicalBransSubjectId("geometri")).toBe("geometri");
+    expect(canonicalBransSubjectId("fizik")).toBe("ayt-fizik");
+    expect(canonicalBransSubjectId("kimya")).toBe("ayt-kimya");
+    expect(canonicalBransSubjectId("biyoloji")).toBe("ayt-biyoloji");
+    expect(canonicalBransSubjectId("tarih")).toBe("ayt-tarih");
+    expect(canonicalBransSubjectId("cografya")).toBe("ayt-cografya");
+    expect(canonicalBransSubjectId("felsefe")).toBe("ayt-felsefe");
+    expect(canonicalBransSubjectId("din-kulturu")).toBe("ayt-din-kulturu");
+
+    expect(canonicalDenemeKey("brans:fizik")).toBe("brans:ayt-fizik");
+    expect(canonicalDenemeKey("brans:matematik")).toBe("brans:matematik");
+    expect(getDenemeLabel("brans:fizik")).toBe(
+      "AYT Fizik Branş Denemesi",
+    );
+    expect(getDenemeLabel("brans:matematik")).toBe(
+      "TYT Matematik Branş Denemesi",
+    );
+  });
+
+  it("seçilebilir branş listesi TYT ve AYT derslerini içerir", () => {
+    expect(bransSelectableSubjects.map((subject) => subject.id)).toEqual([
+      "turkce",
+      "matematik",
+      "geometri",
+      "sosyal",
+      "fen",
+      "ayt-matematik",
+      "ayt-geometri",
+      "ayt-fizik",
+      "ayt-kimya",
+      "ayt-biyoloji",
+      "ayt-cografya",
+      "ayt-tarih",
+      "ayt-din-kulturu",
+      "ayt-felsefe",
+    ]);
+    expect(isSelectableBransSubject("sosyal")).toBe(true);
+    expect(isSelectableBransSubject("fen")).toBe(true);
+    expect(isSelectableBransSubject("ayt-fizik")).toBe(true);
+    expect(isSelectableBransSubject("tarih")).toBe(false);
+    expect(isSelectableBransSubject("fizik")).toBe(false);
   });
 
   it("geçersiz anahtarları reddeder", () => {
@@ -56,7 +140,9 @@ describe("deneme key yardımcıları", () => {
   it("etiketleri doğru üretir", () => {
     expect(getDenemeLabel("tyt")).toBe("TYT Denemesi");
     expect(getDenemeLabel("ayt")).toBe("AYT Denemesi");
-    expect(getDenemeLabel("brans:matematik")).toBe("Matematik Branş Denemesi");
+    expect(getDenemeLabel("brans:matematik")).toBe(
+      "TYT Matematik Branş Denemesi",
+    );
     expect(getDenemeLabel("geçersiz")).toBeNull();
   });
 
@@ -267,6 +353,17 @@ describe("mergeDenemeTargetRows", () => {
   it("boş liste temiz geçer", () => {
     expect(mergeDenemeTargetRows([])).toEqual({ rows: [], error: null });
   });
+
+  it("eski ve yeni branş anahtarlarını tek kalemde birleştirir", () => {
+    const result = mergeDenemeTargetRows([
+      { denemeKey: "brans:fizik", targetCount: 2 },
+      { denemeKey: "brans:ayt-fizik", targetCount: 1 },
+    ]);
+    expect(result.error).toBeNull();
+    expect(result.rows).toEqual([
+      { denemeKey: "brans:ayt-fizik", targetCount: 3 },
+    ]);
+  });
 });
 
 describe("computeDenemeProgress", () => {
@@ -319,5 +416,24 @@ describe("computeDenemeProgress", () => {
       ],
     );
     expect(progress[0].solvedCount).toBe(2);
+  });
+
+  it("eski ve yeni branş anahtarlarını aynı kalemde sayar", () => {
+    const progress = computeDenemeProgress(
+      "2026-01-05",
+      [{ denemeKey: "brans:fizik", targetCount: 2 }],
+      [
+        { date: "2026-01-06", denemeKey: "brans:fizik" },
+        { date: "2026-01-07", denemeKey: "brans:ayt-fizik" },
+      ],
+    );
+    expect(progress).toEqual([
+      {
+        denemeKey: "brans:ayt-fizik",
+        targetCount: 2,
+        solvedCount: 2,
+        reached: true,
+      },
+    ]);
   });
 });

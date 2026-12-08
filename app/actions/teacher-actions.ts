@@ -42,6 +42,7 @@ import {
   canStaffAccessStudent,
   type StaffRole,
 } from "@/lib/student-access";
+import { safeSyncWeeklyTopicProgress } from "@/lib/weekly-topic-progress";
 
 export type TeacherActionResult<T> =
   | { success: true; data: T }
@@ -698,6 +699,9 @@ export async function saveCoachingFeedback(
         id: coachingFeedbacks.id,
         comment: coachingFeedbacks.comment,
       });
+
+    // Haftalık değerlendirme kaydedildiğinde konu gelişimini tazele.
+    await safeSyncWeeklyTopicProgress({ studentId, weekStart });
 
     await sendPushNotification(
       studentId,

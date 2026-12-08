@@ -301,7 +301,8 @@ export function computePlanLoad(slots: StudyPlanSlot[]): {
   };
 }
 
-function timeToMinutes(value: string): number {
+function timeToMinutes(value: string | undefined): number {
+  if (!value) return 0;
   const [h, m] = value.split(":").map(Number);
   return (h || 0) * 60 + (m || 0);
 }

@@ -26,6 +26,7 @@ import {
 } from "@/lib/notifications";
 import {
   MAX_DENEME_TARGET_ROWS,
+  bransDenemeKeyForSubjectId,
   computeDenemeProgress,
   denemeTargetRowSchema,
   getDenemeLabel,
@@ -48,11 +49,19 @@ import {
   resolveFieldPriority,
 } from "@/lib/study-field-priority";
 import { OSYM_GUARANTEED_AVG } from "@/lib/osym-frequency";
+import { getWeeksToYKS, YKS_SOON_THRESHOLD_WEEKS } from "@/lib/date-utils";
 import { actionErrorMessage } from "@/lib/action-error";
 import {
   canStaffAccessStudent,
   type StaffRole,
 } from "@/lib/student-access";
+import {
+  indexWeeklyTopicProgress,
+  loadWeeklyTopicProgressHistory,
+  lookupWeeklyTopicProgress,
+  type WeeklyTopicProgressEntry,
+} from "@/lib/weekly-topic-progress";
+import { evaluateTopicHistory } from "@/lib/topic-progress-harmony";
 
 export type WeeklyTargetActionResult<T> =
   | { success: true; data: T }
@@ -215,11 +224,13 @@ async function buildTargetViews(
       targetQuestionCount: t.targetQuestionCount,
       solvedCount: solvedBySubject.get(t.subjectId) ?? 0,
       scheduleFileUrl: t.scheduleFileUrl,
-      targetTopics: t.targetTopics.map((topicId) => ({
-        topicId,
-        topicName: topicNameById.get(topicId) ?? `Konu #${topicId}`,
-        solved: solvedTopics.has(topicId),
-      })),
+      targetTopics: (Array.isArray(t.targetTopics) ? t.targetTopics : []).map(
+        (topicId) => ({
+          topicId,
+          topicName: topicNameById.get(topicId) ?? `Konu #${topicId}`,
+          solved: solvedTopics.has(topicId),
+        }),
+      ),
     };
   });
 }
@@ -397,7 +408,9 @@ export type SmartTargetScenario =
   | "unfinished"
   | "next_guarantee"
   | "low_accuracy"
-  | "spaced_repetition";
+  | "spaced_repetition"
+  /** YKS'ye az kaldığında önerilen branş denemesi. */
+  | "branch_exam";
 
 export interface SmartTargetRecommendation {
   topicId: number;
@@ -414,6 +427,22 @@ export interface SmartTargetRecommendation {
   fieldPriority: boolean;
   /** Önerinin hazırlandığı alan (SAY / EA / SOZ / DIL). */
   fieldCode: StudyField;
+  /** Branş denemesi önerilerinde eklenecek deneme anahtarı. */
+  denemeKey?: string;
+  /** Haftalık gelişim + aylık analiz geçmişi. */
+  history?: {
+    weeksAgo: number | null;
+    lastWeekStart: string | null;
+    lastSolvedQuestions: number;
+    lastAccuracy: number | null;
+    lastStatus: WeeklyTopicProgressEntry["progressStatus"] | null;
+    recentlyCompleted: boolean;
+    needsReinforcement: boolean;
+    spacedRepetition: boolean;
+    analysisRank: number | null;
+    analysisLostPoints: number | null;
+    badges: string[];
+  };
 }
 
 export interface SmartTargetTopicStat {
@@ -535,8 +564,14 @@ export async function getSmartTargetRecommendations(
       };
     }
 
-    const [profileRows, progressRows, solvedRows, targetRows, analysisPlan] =
-      await Promise.all([
+    const [
+      profileRows,
+      progressRows,
+      solvedRows,
+      targetRows,
+      analysisPlan,
+      weeklyProgressRows,
+    ] = await Promise.all([
         db
           .select({ studyField: users.studyField })
           .from(users)
@@ -570,6 +605,11 @@ export async function getSmartTargetRecommendations(
             ),
           ),
         loadLatestAnalysisPlan(student),
+        loadWeeklyTopicProgressHistory({
+          studentId: student,
+          referenceWeekStart: weekStart,
+          weeks: 4,
+        }),
       ]);
 
     if (profileRows.length === 0) {
@@ -627,6 +667,8 @@ export async function getSmartTargetRecommendations(
       }
     }
 
+    const weeklyProgressIndex = indexWeeklyTopicProgress(weeklyProgressRows);
+
     const nextUnstartedIds = new Set<number>();
     const unstartedBySubject = new Map<string, number>();
     for (const topic of topicRows) {
@@ -643,6 +685,9 @@ export async function getSmartTargetRecommendations(
     }
 
     const today = todayInIstanbul();
+    const weeksToYks = getWeeksToYKS();
+    /** Son 20 hafta: konu anlatımı yerine soru ve branş denemesi ağırlığı. */
+    const yksCrunch = weeksToYks < YKS_SOON_THRESHOLD_WEEKS;
     const recommendations: SmartTargetRecommendation[] = [];
     const topicStats: SmartTargetTopicStat[] = [];
 
@@ -676,6 +721,16 @@ export async function getSmartTargetRecommendations(
         statusLabel: analysis?.statusLabel ?? null,
         avgRecentQuestions: topic.avgRecentQuestions,
       });
+      const topicHistory = evaluateTopicHistory({
+        entries: lookupWeeklyTopicProgress(
+          weeklyProgressIndex,
+          topic.examType,
+          topic.subjectName,
+          topic.topicName,
+        ),
+        referenceWeekStart: weekStart,
+        analysis,
+      });
 
       // Alan dışı branşlarda yalnızca deneme analizi 1. öncelik / 🔴 Acil
       // Çalış ise tutulur; EA alanında garanti olmayan TYT Fen konuları ise
@@ -683,6 +738,15 @@ export async function getSmartTargetRecommendations(
       if (!fieldInfo.allowed) {
         continue;
       }
+
+      // YKS'ye 20 haftadan az kaldıysa yüksek kayıp puanlı AYT konularına
+      // ek çarpan uygulanır; soru çözümü önerileri öne çıkar.
+      const yksBoost =
+        yksCrunch && topic.examType !== "TYT"
+          ? 20 +
+            topic.avgRecentQuestions * 15 +
+            (analysis?.lostPoints ?? 0) * 2
+          : 0;
 
       if (assignedTopicIds.has(topic.id)) {
         continue;
@@ -783,6 +847,26 @@ export async function getSmartTargetRecommendations(
         });
       }
 
+      if (yksBoost > 0) {
+        for (const candidate of candidates) candidate.score += yksBoost;
+      }
+      if (yksCrunch) {
+        for (const candidate of candidates) {
+          if (candidate.scenario === "next_guarantee") {
+            candidate.scenario = "unfinished";
+            candidate.reason = `⏳ YKS'ye ${weeksToYks} hafta kaldı • Konu anlatımı yerine soru çözümü${
+              candidate.reason ? ` • ${candidate.reason}` : ""
+            }`;
+          } else if (
+            candidate.scenario === "unfinished" ||
+            candidate.scenario === "low_accuracy"
+          ) {
+            candidate.score += 25;
+            candidate.reason = `⏳ YKS'ye ${weeksToYks} hafta kaldı • ${candidate.reason}`;
+          }
+        }
+      }
+
       if (candidates.length === 0) {
         continue;
       }
@@ -803,11 +887,31 @@ export async function getSmartTargetRecommendations(
         : fieldInfo.boost < 0
           ? `🔻 ${fieldInfo.label}`
           : `⚖️ ${fieldInfo.label}`;
-      const detailReason = analysisNote
+      const baseDetailReason = analysisNote
         ? best.reason
           ? `${analysisNote} • ${best.reason}`
           : analysisNote
         : best.reason;
+      let scenario = best.scenario;
+      let suggestedQuestions = best.suggested;
+      let historyNote = "";
+      if (topicHistory.needsReinforcement) {
+        scenario = status === "bitti" ? "spaced_repetition" : "unfinished";
+        suggestedQuestions = Math.max(best.suggested, 80);
+        historyNote = "⚠️ Pekiştirme • Geçen hafta tamamlanmadı";
+      }
+      if (topicHistory.spacedRepetition) {
+        const spacedNote =
+          topicHistory.weeksAgo === null
+            ? "🔁 Aralıklı tekrar"
+            : `🔁 Aralıklı tekrar (${topicHistory.weeksAgo} hafta önce)`;
+        historyNote = historyNote ? `${historyNote} • ${spacedNote}` : spacedNote;
+      }
+      const detailReason = historyNote
+        ? baseDetailReason
+          ? `${historyNote} • ${baseDetailReason}`
+          : historyNote
+        : baseDetailReason;
 
       recommendations.push({
         topicId: topic.id,
@@ -815,25 +919,123 @@ export async function getSmartTargetRecommendations(
         subjectId: topic.subjectId,
         subjectName: topic.subjectName,
         examType: topic.examType,
-        scenario: best.scenario,
-        suggestedQuestions: best.suggested,
+        scenario,
+        suggestedQuestions,
         priorityScore:
-          Math.round((best.score + fieldInfo.boost) * 100) / 100,
+          Math.round(
+            (best.score + fieldInfo.boost + topicHistory.scoreDelta) * 100,
+          ) / 100,
         reason:
           detailReason === "" ? fieldPrefix : `${fieldPrefix} • ${detailReason}`,
         analysisPriority: analysisBoost > 0,
         fieldPriority: fieldInfo.isCore,
         fieldCode: studyField,
+        history: {
+          weeksAgo: topicHistory.weeksAgo,
+          lastWeekStart: topicHistory.latest?.weekStart ?? null,
+          lastSolvedQuestions:
+            topicHistory.latest?.solvedQuestions ?? 0,
+          lastAccuracy: topicHistory.latest?.accuracyRate ?? null,
+          lastStatus: topicHistory.latest?.progressStatus ?? null,
+          recentlyCompleted: topicHistory.recentlyCompleted,
+          needsReinforcement: topicHistory.needsReinforcement,
+          spacedRepetition: topicHistory.spacedRepetition,
+          analysisRank: topicHistory.analysisRank,
+          analysisLostPoints: topicHistory.analysisLostPoints,
+          badges: topicHistory.badges,
+        },
       });
     }
 
-    recommendations.sort(
-      (a, b) =>
+    if (yksCrunch) {
+      // Son 20 haftada yüksek kayıp puanlı AYT branşlarına yönelik
+      // "Branş Denemesi" önerileri listenin en üstüne eklenir.
+      const subjectScores = new Map<
+        string,
+        {
+          subjectId: string;
+          subjectName: string;
+          examType: ExamType;
+          denemeKey: string;
+          score: number;
+        }
+      >();
+      for (const topic of topicRows) {
+        if (topic.examType === "TYT") continue;
+        const denemeKey = bransDenemeKeyForSubjectId(topic.subjectId);
+        if (denemeKey === null) continue;
+        const analysis = analysisPlan?.byTopicId.get(topic.id);
+        const fieldInfo = resolveFieldPriority({
+          field: studyField,
+          subjectId: topic.subjectId,
+          examType: topic.examType,
+          priorityLevel: analysis?.priorityLevel ?? null,
+          statusLabel: analysis?.statusLabel ?? null,
+          avgRecentQuestions: topic.avgRecentQuestions,
+        });
+        // AYT branş denemesi önerisi öğrencinin alanının çekirdek branşından
+        // seçilir; alan dışı branşlar deneme önerisine girmez.
+        if (!fieldInfo.isCore) continue;
+        const score =
+          (analysis?.lostPoints ?? 0) * 2 + topic.avgRecentQuestions * 10;
+        const existing = subjectScores.get(topic.subjectId);
+        if (existing) {
+          existing.score += score;
+        } else {
+          subjectScores.set(topic.subjectId, {
+            subjectId: topic.subjectId,
+            subjectName: topic.subjectName,
+            examType: topic.examType,
+            denemeKey,
+            score,
+          });
+        }
+      }
+
+      const topSubjects = [...subjectScores.values()]
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2);
+      for (const subject of topSubjects) {
+        const denemeLabel =
+          getDenemeLabel(subject.denemeKey) ??
+          `${subject.subjectName} Branş Denemesi`;
+        recommendations.push({
+          topicId: -1,
+          topicName: denemeLabel,
+          subjectId: subject.subjectId,
+          subjectName: subject.subjectName,
+          examType: subject.examType,
+          scenario: "branch_exam",
+          suggestedQuestions: 0,
+          priorityScore: Math.round((500 + subject.score) * 100) / 100,
+          reason: `⏳ YKS 2027'ye ${weeksToYks} hafta kaldı • ${denemeLabel} ile eksikleri ölç`,
+          analysisPriority: false,
+          fieldPriority: true,
+          fieldCode: studyField,
+          denemeKey: subject.denemeKey,
+        });
+      }
+    }
+
+    const scenarioRank = (rec: SmartTargetRecommendation): number => {
+      if (!yksCrunch) return 0;
+      if (rec.scenario === "branch_exam") return 3;
+      if (rec.scenario === "unfinished" || rec.scenario === "low_accuracy") {
+        return 2;
+      }
+      return 1;
+    };
+
+    recommendations.sort((a, b) => {
+      const rankDelta = scenarioRank(b) - scenarioRank(a);
+      if (rankDelta !== 0) return rankDelta;
+      return (
         Number(b.fieldPriority) - Number(a.fieldPriority) ||
         Number(b.analysisPriority ?? false) -
           Number(a.analysisPriority ?? false) ||
-        b.priorityScore - a.priorityScore,
-    );
+        b.priorityScore - a.priorityScore
+      );
+    });
 
     const perSubject = new Map<string, number>();
     const limited: SmartTargetRecommendation[] = [];

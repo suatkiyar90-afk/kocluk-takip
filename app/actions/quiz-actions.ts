@@ -45,6 +45,7 @@ import {
   upsertStudentActivityNotification,
 } from "@/lib/notifications";
 import { MAX_DAY_ENTRIES } from "@/lib/daily-entry-list";
+import { safeSyncWeeklyTopicProgress } from "@/lib/weekly-topic-progress";
 import {
   groupPastRows,
   paginatePastGroups,
@@ -1460,6 +1461,9 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
         });
       }
     }
+
+    // Günlük soru girişi haftalık konu gelişimini otomatik besler.
+    await safeSyncWeeklyTopicProgress({ studentId, weekStart: entryDate });
 
     return {
       success: true,

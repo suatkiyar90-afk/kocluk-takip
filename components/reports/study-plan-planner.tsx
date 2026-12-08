@@ -20,16 +20,28 @@ import {
   type GeneratedStudyPlan,
   type WorkloadRecommendation,
 } from "@/app/actions/study-plan-actions";
-import type { StudyPlanSlot, StudyPlanTaskType } from "@/db/schema";
+import type {
+  StudyPlanFormat,
+  StudyPlanSlot,
+  StudyPlanTaskType,
+} from "@/db/schema";
 import type { SmartTargetRecommendation } from "@/app/actions/weekly-target-actions";
 import {
   DAY_LABELS,
   DAY_LONG_LABELS,
+  DEFAULT_TYT_AYT_RATIO,
+  PLAN_FORMAT_META,
+  PLAN_FORMAT_OPTIONS,
   TASK_META,
+  TYT_AYT_RATIO_OPTIONS,
+  comparePlanSlots,
   formatMinutes,
   formatWeekRange,
   parseMinutes,
+  tytAytRatioLabel,
+  type TytAytRatio,
 } from "@/lib/study-plan-meta";
+import { getWeeksToYKS } from "@/lib/date-utils";
 import {
   FOCUS_UI,
   INTENSITY_PROFILES,
@@ -54,6 +66,7 @@ const SCENARIO_TASK: Record<string, StudyPlanTaskType> = {
   unfinished: "soru",
   low_accuracy: "soru",
   spaced_repetition: "tekrar",
+  branch_exam: "deneme",
 };
 
 const inputClass =
@@ -87,6 +100,40 @@ function createSlotId(dayIndex: number): string {
   ).toString(36)}`;
 }
 
+/**
+ * Bir etüdü seçilen plan biçimine uyarlar. Saatli planda saat zorunlu,
+ * günlük planda gün zorunlu, haftalık planda ise gün ve saat taşınmaz.
+ */
+function normalizeSlotForFormat(
+  slot: StudyPlanSlot,
+  format: StudyPlanFormat,
+  fallbackDayIndex: number,
+): StudyPlanSlot {
+  if (format === "weekly") {
+    return {
+      ...slot,
+      dayIndex: undefined,
+      startTime: undefined,
+      endTime: undefined,
+    };
+  }
+  if (format === "daily") {
+    return {
+      ...slot,
+      dayIndex: slot.dayIndex ?? fallbackDayIndex,
+      startTime: undefined,
+      endTime: undefined,
+    };
+  }
+  const startTime = slot.startTime ?? "18:00";
+  return {
+    ...slot,
+    dayIndex: slot.dayIndex ?? fallbackDayIndex,
+    startTime,
+    endTime: slot.endTime ?? formatMinutes(parseMinutes(startTime) + 60),
+  };
+}
+
 export function StudyPlanPlanner({
   studentId,
   studentName,
@@ -113,6 +160,7 @@ export function StudyPlanPlanner({
   const [saving, setSaving] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [poolOpen, setPoolOpen] = useState(false);
+  const [hideRecentlyCompleted, setHideRecentlyCompleted] = useState(true);
   const [printOpen, setPrintOpen] = useState(false);
   /** Kaydedilmiş bir program var mı? Varsa takip modu özeti gösterilir. */
   const [planSaved, setPlanSaved] = useState(false);
@@ -134,6 +182,11 @@ export function StudyPlanPlanner({
   );
   const [intensity, setIntensity] = useState<IntensityTier>("medium");
   const [focusMode, setFocusMode] = useState<FocusMode>("balanced");
+  const [planFormat, setPlanFormat] = useState<StudyPlanFormat>("hourly");
+  const [tytAytRatio, setTytAytRatio] = useState<TytAytRatio>(
+    DEFAULT_TYT_AYT_RATIO,
+  );
+  const [weeksToYks, setWeeksToYks] = useState<number | null>(null);
   const [mockExamDayIndex, setMockExamDayIndex] = useState<number | null>(null);
   const [customTimes, setCustomTimes] = useState(false);
   const [recommendation, setRecommendation] =
@@ -157,9 +210,24 @@ export function StudyPlanPlanner({
     pageStyle: "@page { size: A4 landscape; margin: 8mm; }",
   });
 
+  const visibleRecommendations = useMemo(
+    () =>
+      hideRecentlyCompleted
+        ? recommendations.filter(
+            (rec) => rec.history?.recentlyCompleted !== true,
+          )
+        : recommendations,
+    [recommendations, hideRecentlyCompleted],
+  );
+
   useEffect(() => {
     forceOpenRef.current = false;
   }, [studentId, weekStart]);
+
+  // YKS 2027 geri sayımı istemci tarafında hesaplanır (SSR tarih farkı olmasın).
+  useEffect(() => {
+    setWeeksToYks(getWeeksToYKS());
+  }, []);
 
   const loadPlan = useCallback(async () => {
     setLoading(true);
@@ -167,13 +235,15 @@ export function StudyPlanPlanner({
     const hasSavedPlan =
       result.success === true &&
       result.data !== null &&
-      result.data.slots.length > 0;
+      (result.data.slots?.length ?? 0) > 0;
     if (result.success === true && result.data !== null) {
-      setSlots(result.data.slots);
-      setTeacherNote(result.data.teacherNote);
-      setStudentApproved(result.data.isApproved);
+      setSlots(result.data.slots ?? []);
+      setPlanFormat(result.data.planFormat ?? "hourly");
+      setTeacherNote(result.data.teacherNote ?? "");
+      setStudentApproved(result.data.isApproved === true);
     } else {
       setSlots([]);
+      setPlanFormat("hourly");
       setTeacherNote("");
       setStudentApproved(false);
     }
@@ -255,15 +325,13 @@ export function StudyPlanPlanner({
     [subjectGroups, allowedSubjectIds],
   );
 
-  const daySlots = useMemo(
-    () =>
-      slots
-        .filter((slot) => slot.dayIndex === activeDay)
-        .sort(
-          (a, b) => parseMinutes(a.startTime) - parseMinutes(b.startTime),
-        ),
-    [slots, activeDay],
-  );
+  const visibleSlots = useMemo(() => {
+    const list =
+      planFormat === "weekly"
+        ? slots
+        : slots.filter((slot) => slot.dayIndex === activeDay);
+    return [...list].sort(comparePlanSlots);
+  }, [slots, activeDay, planFormat]);
 
   const totalQuestions = slots.reduce(
     (sum, slot) => sum + slot.questionCount,
@@ -283,9 +351,7 @@ export function StudyPlanPlanner({
           total: list.length,
           done: list.filter((slot) => slot.isCompleted).length,
           questions: list.reduce((sum, slot) => sum + slot.questionCount, 0),
-          slots: [...list].sort(
-            (a, b) => parseMinutes(a.startTime) - parseMinutes(b.startTime),
-          ),
+          slots: [...list].sort(comparePlanSlots),
         };
       }),
     [slots],
@@ -311,7 +377,7 @@ export function StudyPlanPlanner({
     const lastEnd = dayList.reduce(
       (latest, slot) =>
         parseMinutes(slot.endTime) > parseMinutes(latest)
-          ? slot.endTime
+          ? (slot.endTime ?? latest)
           : latest,
       "00:00",
     );
@@ -319,29 +385,45 @@ export function StudyPlanPlanner({
   }
 
   function addSlot(seed?: Partial<StudyPlanSlot>) {
-    const startTime = seed?.startTime ?? nextStartTime(activeDay);
+    const dayIndex = seed?.dayIndex ?? activeDay;
+    const startTime = seed?.startTime ?? nextStartTime(dayIndex);
     const endTime =
       seed?.endTime ?? formatMinutes(parseMinutes(startTime) + 60);
     const defaultGroup = allowedGroups[0];
+    const nextSlot: StudyPlanSlot = {
+      id: createSlotId(dayIndex),
+      dayIndex,
+      startTime,
+      endTime,
+      taskType: seed?.taskType ?? "soru",
+      examType: seed?.examType ?? defaultGroup?.examType ?? "TYT",
+      subjectId: seed?.subjectId ?? defaultGroup?.subjectId ?? "turkce",
+      subjectName: seed?.subjectName ?? defaultGroup?.subjectName ?? "Türkçe",
+      topicId: seed?.topicId ?? null,
+      topicName: seed?.topicName ?? null,
+      questionCount: seed?.questionCount ?? pickQuestionCount(intensity, "soru"),
+      note: seed?.note ?? "",
+      recommendationReason: seed?.recommendationReason,
+    };
     setSlots((current) => [
       ...current,
-      {
-        id: createSlotId(activeDay),
-        dayIndex: seed?.dayIndex ?? activeDay,
-        startTime,
-        endTime,
-        taskType: seed?.taskType ?? "soru",
-        examType: seed?.examType ?? defaultGroup?.examType ?? "TYT",
-        subjectId: seed?.subjectId ?? defaultGroup?.subjectId ?? "turkce",
-        subjectName:
-          seed?.subjectName ?? defaultGroup?.subjectName ?? "Türkçe",
-        topicId: seed?.topicId ?? null,
-        topicName: seed?.topicName ?? null,
-        questionCount: seed?.questionCount ?? pickQuestionCount(intensity, "soru"),
-        note: seed?.note ?? "",
-        recommendationReason: seed?.recommendationReason,
-      },
+      normalizeSlotForFormat(nextSlot, planFormat, dayIndex),
     ]);
+  }
+
+  function changePlanFormat(next: StudyPlanFormat) {
+    if (next === planFormat) return;
+    const wasWeekly = planFormat === "weekly";
+    setPlanFormat(next);
+    setSlots((current) =>
+      current.map((slot, index) =>
+        normalizeSlotForFormat(
+          slot,
+          next,
+          wasWeekly ? index % 7 : (slot.dayIndex ?? activeDay),
+        ),
+      ),
+    );
   }
 
   function updateSlot(id: string, patch: Partial<StudyPlanSlot>) {
@@ -359,17 +441,26 @@ export function StudyPlanPlanner({
   }
 
   function copySlot(slot: StudyPlanSlot) {
+    const targetDay = planFormat === "weekly" ? undefined : copyTargetDay;
     setSlots((current) => [
       ...current,
-      {
-        ...slot,
-        id: createSlotId(copyTargetDay),
-        dayIndex: copyTargetDay,
-        isCompleted: false,
-        completedAt: null,
-      },
+      normalizeSlotForFormat(
+        {
+          ...slot,
+          id: createSlotId(targetDay ?? activeDay),
+          dayIndex: targetDay,
+          isCompleted: false,
+          completedAt: null,
+        },
+        planFormat,
+        activeDay,
+      ),
     ]);
-    toast.success(`${DAY_LONG_LABELS[copyTargetDay]} gününe kopyalandı.`);
+    toast.success(
+      planFormat === "weekly"
+        ? "Görev listeye kopyalandı."
+        : `${DAY_LONG_LABELS[copyTargetDay]} gününe kopyalandı.`,
+    );
   }
 
   function changeSubject(id: string, subjectId: string) {
@@ -416,16 +507,20 @@ export function StudyPlanPlanner({
         intensity,
         focusMode,
         mockExamDayIndex,
+        planFormat,
+        tytAytRatio,
         carryOver: useCarryOver,
       });
       if (result.success === true) {
         setSlots(result.data.slots);
+        setPlanFormat(result.data.planFormat);
+        setTytAytRatio(result.data.tytAytRatio);
         setLastGenerated(result.data);
         // Yeni taslak kaydedilmediği için takip özeti gizlenir, düzenleyici açılır.
         setPlanSaved(false);
         setEditorOpen(true);
         toast.success(
-          `${result.data.slots.length} etüt ve ${result.data.summary.totalQuestions} soruluk taslak oluşturuldu.`,
+          `${result.data.slots?.length ?? 0} etüt ve ${result.data.summary?.totalQuestions ?? 0} soruluk taslak oluşturuldu.`,
         );
         if ((result.data.carryOverCount ?? 0) > 0) {
           toast.info(
@@ -451,6 +546,7 @@ export function StudyPlanPlanner({
       const result = await saveWeeklyStudyPlan({
         studentId,
         weekStart,
+        planFormat,
         teacherNote,
         slots,
       });
@@ -499,14 +595,18 @@ export function StudyPlanPlanner({
       examType: rec.examType,
       subjectId: rec.subjectId,
       subjectName: group?.subjectName ?? rec.subjectName,
-      topicId: rec.topicId,
+      topicId: rec.topicId > 0 ? rec.topicId : null,
       topicName: rec.topicName,
       questionCount: rec.suggestedQuestions,
       note: "",
       recommendationReason: rec.reason,
     });
     toast.success(
-      `"${rec.topicName}" ${DAY_LONG_LABELS[targetDay]} gününe ${startTime} etüdü olarak eklendi.`,
+      planFormat === "weekly"
+        ? `"${rec.topicName}" haftalık görev listesine eklendi.`
+        : planFormat === "daily"
+          ? `"${rec.topicName}" ${DAY_LONG_LABELS[targetDay]} gününe eklendi.`
+          : `"${rec.topicName}" ${DAY_LONG_LABELS[targetDay]} gününe ${startTime} etüdü olarak eklendi.`,
     );
   }
 
@@ -520,28 +620,42 @@ export function StudyPlanPlanner({
         <h2 className="text-sm font-bold uppercase tracking-wide text-gray-400">
           Haftalık Çalışma Planlayıcısı · {formatWeekRange(weekStart)}
         </h2>
-        {planSaved ? null : (
-          <div className="flex flex-wrap items-center gap-2">
-            {slots.length > 0 ? (
-              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-                ✅ {completedCount} / {slots.length} Etüt (%{completionPercent})
-              </span>
-            ) : null}
-            {slots.length > 0 ? (
-              <span
-                className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                  studentApproved
-                    ? "bg-emerald-50 text-emerald-700"
-                    : "bg-sky-50 text-sky-700"
-                }`}
-              >
-                {studentApproved
-                  ? "✓ Öğrenci onayladı"
-                  : "⏳ Öğrenci onayı bekleniyor"}
-              </span>
-            ) : null}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {weeksToYks !== null ? (
+            <span
+              className={`rounded-full px-2.5 py-1 text-[11px] font-bold ring-1 ${
+                weeksToYks < 20
+                  ? "bg-rose-50 text-rose-700 ring-rose-200"
+                  : "bg-indigo-50 text-indigo-700 ring-indigo-200"
+              }`}
+              title="YKS 2027: 19 Haziran 2027"
+            >
+              ⏳ YKS 2027: Son {weeksToYks} Hafta
+            </span>
+          ) : null}
+          {planSaved ? null : (
+            <>
+              {slots.length > 0 ? (
+                <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                  ✅ {completedCount} / {slots.length} Etüt (%{completionPercent})
+                </span>
+              ) : null}
+              {slots.length > 0 ? (
+                <span
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                    studentApproved
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-sky-50 text-sky-700"
+                  }`}
+                >
+                  {studentApproved
+                    ? "✓ Öğrenci onayladı"
+                    : "⏳ Öğrenci onayı bekleniyor"}
+                </span>
+              ) : null}
+            </>
+          )}
+        </div>
       </div>
 
       {planSaved ? (
@@ -616,89 +730,143 @@ export function StudyPlanPlanner({
               />
             </div>
 
-            <div className="mt-3 grid grid-cols-7 gap-1">
-              {dailyStats.map((stat) => {
-                const active = trackDay === stat.dayIndex;
-                const allDone = stat.total > 0 && stat.done === stat.total;
-                return (
-                  <button
-                    key={stat.dayIndex}
-                    type="button"
-                    onClick={() => setTrackDay(stat.dayIndex)}
-                    aria-pressed={active}
-                    aria-label={`${stat.label} ${stat.done}/${stat.total} etüt`}
-                    className={`flex flex-col items-center justify-center rounded-lg border px-0.5 py-1.5 transition touch-manipulation ${
-                      active
-                        ? "border-indigo-400 bg-indigo-50 ring-1 ring-indigo-200"
-                        : allDone
-                          ? "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-50"
-                          : "border-gray-200 bg-white hover:bg-gray-50"
-                    }`}
-                  >
-                    <span className="text-[9px] font-bold uppercase text-gray-500">
-                      {DAY_LABELS[stat.dayIndex]}
-                    </span>
-                    <span className="text-[11px] font-black text-gray-900">
-                      {stat.done}/{stat.total}
-                    </span>
-                    <span className="h-3 text-[9px] leading-none">
-                      {allDone ? "✅" : stat.done > 0 ? "⏳" : ""}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50/60 p-2">
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <p className="text-[11px] font-bold text-gray-700">
-                  {trackedDay.label} · salt okunur
-                </p>
-                <span className="text-[10px] font-semibold text-gray-500">
-                  {trackedDay.done}/{trackedDay.total} tamamlandı ·{" "}
-                  {trackedDay.questions} soru
-                </span>
-              </div>
-              {trackedDay.slots.length === 0 ? (
-                <p className="mt-1.5 rounded-lg bg-white px-2 py-2 text-[11px] font-medium text-gray-400 ring-1 ring-gray-200">
-                  Bu gün için etüt planlanmamış.
-                </p>
-              ) : (
-                <ul className="mt-1.5 space-y-1">
-                  {trackedDay.slots.map((slot) => (
-                    <li
-                      key={slot.id}
-                      className="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1.5 ring-1 ring-gray-200"
-                    >
-                      <span className="w-[5.25rem] shrink-0 text-[10px] font-bold text-gray-600">
-                        {slot.startTime}–{slot.endTime}
-                      </span>
-                      <span className="shrink-0 text-[10px]">
-                        {TASK_META[slot.taskType].icon}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-gray-800">
-                        {slot.subjectName}
-                        {slot.topicName ? ` · ${slot.topicName}` : ""}
-                      </span>
-                      {slot.questionCount > 0 ? (
-                        <span className="shrink-0 text-[10px] font-bold text-gray-500">
-                          {slot.questionCount} soru
+            {planFormat === "weekly" ? (
+              <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50/60 p-2">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <p className="text-[11px] font-bold text-gray-700">
+                    Haftalık görev listesi · salt okunur
+                  </p>
+                  <span className="text-[10px] font-semibold text-gray-500">
+                    {completedCount}/{slots.length} tamamlandı ·{" "}
+                    {totalQuestions} soru
+                  </span>
+                </div>
+                {slots.length === 0 ? (
+                  <p className="mt-1.5 rounded-lg bg-white px-2 py-2 text-[11px] font-medium text-gray-400 ring-1 ring-gray-200">
+                    Bu hafta için görev planlanmamış.
+                  </p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1">
+                    {[...slots].sort(comparePlanSlots).map((slot) => (
+                      <li
+                        key={slot.id}
+                        className="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1.5 ring-1 ring-gray-200"
+                      >
+                        <span className="shrink-0 text-[10px]">
+                          {TASK_META[slot.taskType].icon}
                         </span>
-                      ) : null}
-                      <span
-                        className={`shrink-0 text-[11px] font-bold ${
-                          slot.isCompleted
-                            ? "text-emerald-600"
-                            : "text-gray-300"
+                        <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-gray-800">
+                          {slot.subjectName}
+                          {slot.topicName ? ` · ${slot.topicName}` : ""}
+                        </span>
+                        {slot.questionCount > 0 ? (
+                          <span className="shrink-0 text-[10px] font-bold text-gray-500">
+                            {slot.questionCount} soru
+                          </span>
+                        ) : null}
+                        <span
+                          className={`shrink-0 text-[11px] font-bold ${
+                            slot.isCompleted
+                              ? "text-emerald-600"
+                              : "text-gray-300"
+                          }`}
+                        >
+                          {slot.isCompleted ? "✓" : "•"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="mt-3 grid grid-cols-7 gap-1">
+                  {dailyStats.map((stat) => {
+                    const active = trackDay === stat.dayIndex;
+                    const allDone = stat.total > 0 && stat.done === stat.total;
+                    return (
+                      <button
+                        key={stat.dayIndex}
+                        type="button"
+                        onClick={() => setTrackDay(stat.dayIndex)}
+                        aria-pressed={active}
+                        aria-label={`${stat.label} ${stat.done}/${stat.total} etüt`}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-0.5 py-1.5 transition touch-manipulation ${
+                          active
+                            ? "border-indigo-400 bg-indigo-50 ring-1 ring-indigo-200"
+                            : allDone
+                              ? "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-50"
+                              : "border-gray-200 bg-white hover:bg-gray-50"
                         }`}
                       >
-                        {slot.isCompleted ? "✓" : "•"}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+                        <span className="text-[9px] font-bold uppercase text-gray-500">
+                          {DAY_LABELS[stat.dayIndex]}
+                        </span>
+                        <span className="text-[11px] font-black text-gray-900">
+                          {stat.done}/{stat.total}
+                        </span>
+                        <span className="h-3 text-[9px] leading-none">
+                          {allDone ? "✅" : stat.done > 0 ? "⏳" : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50/60 p-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <p className="text-[11px] font-bold text-gray-700">
+                      {trackedDay.label} · salt okunur
+                    </p>
+                    <span className="text-[10px] font-semibold text-gray-500">
+                      {trackedDay.done}/{trackedDay.total} tamamlandı ·{" "}
+                      {trackedDay.questions} soru
+                    </span>
+                  </div>
+                  {trackedDay.slots.length === 0 ? (
+                    <p className="mt-1.5 rounded-lg bg-white px-2 py-2 text-[11px] font-medium text-gray-400 ring-1 ring-gray-200">
+                      Bu gün için etüt planlanmamış.
+                    </p>
+                  ) : (
+                    <ul className="mt-1.5 space-y-1">
+                      {trackedDay.slots.map((slot) => (
+                        <li
+                          key={slot.id}
+                          className="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1.5 ring-1 ring-gray-200"
+                        >
+                          {planFormat === "hourly" ? (
+                            <span className="w-[5.25rem] shrink-0 text-[10px] font-bold text-gray-600">
+                              {slot.startTime}–{slot.endTime}
+                            </span>
+                          ) : null}
+                          <span className="shrink-0 text-[10px]">
+                            {TASK_META[slot.taskType].icon}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-gray-800">
+                            {slot.subjectName}
+                            {slot.topicName ? ` · ${slot.topicName}` : ""}
+                          </span>
+                          {slot.questionCount > 0 ? (
+                            <span className="shrink-0 text-[10px] font-bold text-gray-500">
+                              {slot.questionCount} soru
+                            </span>
+                          ) : null}
+                          <span
+                            className={`shrink-0 text-[11px] font-bold ${
+                              slot.isCompleted
+                                ? "text-emerald-600"
+                                : "text-gray-300"
+                            }`}
+                          >
+                            {slot.isCompleted ? "✓" : "•"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       ) : null}
@@ -709,6 +877,51 @@ export function StudyPlanPlanner({
         </div>
       ) : editorOpen ? (
         <>
+          <div className="mb-3 rounded-2xl border border-indigo-100 bg-white p-3 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-600">
+                🗂️ Plan Formatı
+              </p>
+              <span className="text-[10px] font-semibold text-indigo-500">
+                {PLAN_FORMAT_META[planFormat].label}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Plan formatı"
+              className="mt-2 grid gap-2 sm:grid-cols-3"
+            >
+              {PLAN_FORMAT_OPTIONS.map((option) => {
+                const active = planFormat === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => changePlanFormat(option.value)}
+                    className={`rounded-xl border p-2.5 text-left transition touch-manipulation ${
+                      active
+                        ? "border-indigo-500 bg-indigo-50 ring-1 ring-indigo-200"
+                        : "border-gray-200 bg-white hover:bg-gray-50"
+                    }`}
+                  >
+                    <p
+                      className={`text-xs font-black ${
+                        active ? "text-indigo-700" : "text-gray-800"
+                      }`}
+                    >
+                      {option.icon} {option.label}
+                    </p>
+                    <p className="mt-0.5 text-[10px] font-semibold text-gray-500">
+                      {option.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="mb-3 rounded-2xl border border-indigo-100 bg-white p-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] font-bold uppercase tracking-wide text-indigo-500">
@@ -813,6 +1026,46 @@ export function StudyPlanPlanner({
               );
             })}
           </div>
+          <div className="mt-3 rounded-xl border border-indigo-100 bg-white/70 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-600">
+                ⚖️ TYT / AYT Ağırlığı
+              </p>
+              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                {tytAytRatioLabel(tytAytRatio)}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="TYT AYT ağırlığı"
+              className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-5"
+            >
+              {TYT_AYT_RATIO_OPTIONS.map((option) => {
+                const active = tytAytRatio === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setTytAytRatio(option.value)}
+                    className={`h-9 rounded-lg border px-1 text-[10px] font-bold transition touch-manipulation ${
+                      active
+                        ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                        : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-[10px] font-medium leading-snug text-indigo-500">
+              💡 Otomatik şablon, etütleri bu orana göre TYT ve AYT konuları
+              arasında dağıtır.
+            </p>
+          </div>
+
           {studyFieldSelected === false ? (
             <p className="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[10px] font-semibold text-amber-700">
               Alan seçilmedi. Öneriler şimdilik Sayısal alanına göre
@@ -963,7 +1216,7 @@ export function StudyPlanPlanner({
           >
             💡 Akıllı Öneri Havuzu
             <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-bold">
-              {recommendations.length}
+              {visibleRecommendations.length}
             </span>
           </button>
           <button
@@ -991,42 +1244,51 @@ export function StudyPlanPlanner({
 
         {settingsOpen ? (
           <div className="grid gap-3 border-b border-gray-100 bg-gray-50/70 p-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <span className={labelClass}>Hafta içi başlangıç</span>
-              <input
-                type="time"
-                value={weekdayStart}
-                onChange={(e) => updateTime(setWeekdayStart, e.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <span className={labelClass}>Hafta içi bitiş</span>
-              <input
-                type="time"
-                value={weekdayEnd}
-                onChange={(e) => updateTime(setWeekdayEnd, e.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <span className={labelClass}>Hafta sonu başlangıç</span>
-              <input
-                type="time"
-                value={weekendStart}
-                onChange={(e) => updateTime(setWeekendStart, e.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <span className={labelClass}>Hafta sonu bitiş</span>
-              <input
-                type="time"
-                value={weekendEnd}
-                onChange={(e) => updateTime(setWeekendEnd, e.target.value)}
-                className={inputClass}
-              />
-            </div>
+            {planFormat === "hourly" ? (
+              <>
+                <div>
+                  <span className={labelClass}>Hafta içi başlangıç</span>
+                  <input
+                    type="time"
+                    value={weekdayStart}
+                    onChange={(e) => updateTime(setWeekdayStart, e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <span className={labelClass}>Hafta içi bitiş</span>
+                  <input
+                    type="time"
+                    value={weekdayEnd}
+                    onChange={(e) => updateTime(setWeekdayEnd, e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <span className={labelClass}>Hafta sonu başlangıç</span>
+                  <input
+                    type="time"
+                    value={weekendStart}
+                    onChange={(e) => updateTime(setWeekendStart, e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <span className={labelClass}>Hafta sonu bitiş</span>
+                  <input
+                    type="time"
+                    value={weekendEnd}
+                    onChange={(e) => updateTime(setWeekendEnd, e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              </>
+            ) : (
+              <p className="rounded-lg bg-white px-3 py-2 text-[11px] font-semibold text-gray-500 ring-1 ring-gray-200 sm:col-span-2 lg:col-span-4">
+                📅 Bu plan biçiminde saat girilmez; etüt sayısı yoğunluk
+                ayarına ve seçilen günlere göre belirlenir.
+              </p>
+            )}
             <label className="flex items-center gap-2 text-xs font-semibold text-gray-700 sm:col-span-2 lg:col-span-4 touch-manipulation">
               <input
                 type="checkbox"
@@ -1055,34 +1317,46 @@ export function StudyPlanPlanner({
                 🎯 {STUDY_FIELD_LABELS[studyField]} ({studyField}) alanına göre
                 öneriler
               </p>
-              <label className="flex items-center gap-1.5 text-[10px] font-bold text-gray-500">
-                Etüt günü
-                <select
-                  aria-label="Öneriyi ekleyeceğin gün"
-                  value={suggestionDay ?? activeDay}
-                  onChange={(e) => setSuggestionDay(Number(e.target.value))}
-                  className="h-7 rounded-lg border border-indigo-200 bg-white px-1.5 text-[11px] font-bold text-indigo-700"
-                >
-                  {DAY_LONG_LABELS.map((label, index) => (
-                    <option key={label} value={index}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+              <label className="flex items-center gap-1.5 text-[10px] font-bold text-gray-600 touch-manipulation">
+                <input
+                  type="checkbox"
+                  checked={hideRecentlyCompleted}
+                  onChange={(e) => setHideRecentlyCompleted(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                Son haftalarda tamamlanan konuları gizle
               </label>
+              {planFormat !== "weekly" ? (
+                <label className="flex items-center gap-1.5 text-[10px] font-bold text-gray-500">
+                  Etüt günü
+                  <select
+                    aria-label="Öneriyi ekleyeceğin gün"
+                    value={suggestionDay ?? activeDay}
+                    onChange={(e) => setSuggestionDay(Number(e.target.value))}
+                    className="h-7 rounded-lg border border-indigo-200 bg-white px-1.5 text-[11px] font-bold text-indigo-700"
+                  >
+                    {DAY_LONG_LABELS.map((label, index) => (
+                      <option key={label} value={index}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
             </div>
             {recommendationsLoading ? (
               <p className="rounded-xl bg-gray-50 px-3 py-2.5 text-xs font-medium text-gray-500">
                 Öneriler hazırlanıyor…
               </p>
-            ) : recommendations.length === 0 ? (
+            ) : visibleRecommendations.length === 0 ? (
               <p className="rounded-xl bg-gray-50 px-3 py-2.5 text-xs font-medium text-gray-500">
-                Uygun öneri bulunamadı. Konu durumları ve deneme sonuçları
-                güncellendikçe öneriler oluşur.
+                {recommendations.length > 0
+                  ? "Son haftalarda tamamlanan konular gizlendi. Yeni ilerlenecek konu kalmadıysa pekiştirme önerileri bir sonraki analizde görünür."
+                  : "Uygun öneri bulunamadı. Konu durumları ve deneme sonuçları güncellendikçe öneriler oluşur."}
               </p>
             ) : (
               <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                {recommendations.map((rec) => (
+                {visibleRecommendations.map((rec) => (
                   <div
                     key={`${rec.subjectId}-${rec.topicId}`}
                     className="rounded-xl border border-gray-200 bg-white p-2.5"
@@ -1106,6 +1380,28 @@ export function StudyPlanPlanner({
                         {Math.round(rec.priorityScore)} puan
                       </span>
                     </div>
+                    {rec.history?.badges && rec.history.badges.length > 0 ? (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {rec.history.badges.map((badge) => (
+                          <span
+                            key={badge}
+                            className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ring-1 ${
+                              badge.includes("⚠️")
+                                ? "bg-rose-50 text-rose-700 ring-rose-200"
+                                : badge.includes("✅")
+                                  ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                                  : badge.includes("📊")
+                                    ? "bg-indigo-50 text-indigo-700 ring-indigo-200"
+                                    : badge.includes("🔁")
+                                      ? "bg-amber-50 text-amber-700 ring-amber-200"
+                                      : "bg-sky-50 text-sky-700 ring-sky-200"
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     <div className="mt-1 flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold leading-snug text-gray-900">
@@ -1120,8 +1416,11 @@ export function StudyPlanPlanner({
                         onClick={() => addSuggestion(rec)}
                         className="h-9 shrink-0 rounded-lg bg-indigo-600 px-3 text-[11px] font-bold text-white transition active:scale-[0.98] touch-manipulation"
                       >
-                        + {DAY_LABELS[suggestionDay ?? activeDay]} ·{" "}
-                        {rec.suggestedQuestions} soru
+                        +{" "}
+                        {planFormat === "weekly"
+                          ? "Listeye"
+                          : DAY_LABELS[suggestionDay ?? activeDay]}{" "}
+                        · {rec.suggestedQuestions} soru
                       </button>
                     </div>
                   </div>
@@ -1131,45 +1430,52 @@ export function StudyPlanPlanner({
           </div>
         ) : null}
 
-        <div className="flex gap-1 overflow-x-auto border-b border-gray-100 px-2 py-2">
-          {DAY_LABELS.map((label, index) => {
-            const count = slots.filter((slot) => slot.dayIndex === index).length;
-            return (
-              <button
-                key={label}
-                type="button"
-                onClick={() => setActiveDay(index)}
-                className={`flex h-10 min-w-[3.75rem] flex-1 flex-col items-center justify-center rounded-lg px-2 text-[11px] font-bold transition touch-manipulation ${
-                  activeDay === index
-                    ? "bg-indigo-600 text-white shadow-sm"
-                    : "bg-gray-50 text-gray-600 hover:bg-gray-100"
-                }`}
-              >
-                {label}
-                <span
-                  className={`text-[9px] font-semibold ${
-                    activeDay === index ? "text-indigo-100" : "text-gray-400"
+        {planFormat !== "weekly" ? (
+          <div className="flex gap-1 overflow-x-auto border-b border-gray-100 px-2 py-2">
+            {DAY_LABELS.map((label, index) => {
+              const count = slots.filter((slot) => slot.dayIndex === index).length;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setActiveDay(index)}
+                  className={`flex h-10 min-w-[3.75rem] flex-1 flex-col items-center justify-center rounded-lg px-2 text-[11px] font-bold transition touch-manipulation ${
+                    activeDay === index
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "bg-gray-50 text-gray-600 hover:bg-gray-100"
                   }`}
                 >
-                  {count} etüt
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  {label}
+                  <span
+                    className={`text-[9px] font-semibold ${
+                      activeDay === index ? "text-indigo-100" : "text-gray-400"
+                    }`}
+                  >
+                    {count} etüt
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="border-b border-gray-100 bg-indigo-50/50 px-3 py-2 text-[11px] font-semibold text-indigo-700">
+            🎯 Haftalık program: gün ve saat yok, tek görev listesi.
+          </div>
+        )}
 
         <div className="space-y-2.5 p-3">
           {loading ? (
             <p className="rounded-xl bg-gray-50 px-3 py-4 text-center text-sm font-medium text-gray-500">
               Plan yükleniyor…
             </p>
-          ) : daySlots.length === 0 ? (
+          ) : visibleSlots.length === 0 ? (
             <p className="rounded-xl bg-gray-50 px-3 py-4 text-center text-sm font-medium text-gray-500">
-              {DAY_LONG_LABELS[activeDay]} için etüt yok. “Otomatik Şablon
-              Oluştur” veya “+ Yeni Etüt Saati Ekle” ile başla.
+              {planFormat === "weekly"
+                ? "Henüz görev yok. “Otomatik Şablon Oluştur” veya “+ Yeni Görev Ekle” ile başla."
+                : `${DAY_LONG_LABELS[activeDay]} için etüt yok. “Otomatik Şablon Oluştur” veya “+ Yeni Etüt Saati Ekle” ile başla.`}
             </p>
           ) : (
-            daySlots.map((slot) => {
+            visibleSlots.map((slot) => {
               const meta = TASK_META[slot.taskType];
               const group = subjectGroups.find(
                 (item) => item.subjectId === slot.subjectId,
@@ -1194,25 +1500,29 @@ export function StudyPlanPlanner({
                         ✅ Tamamlandı
                       </span>
                     ) : null}
-                    <input
-                      type="time"
-                      aria-label="Başlangıç saati"
-                      value={slot.startTime}
-                      onChange={(e) =>
-                        updateSlot(slot.id, { startTime: e.target.value })
-                      }
-                      className="h-8 w-[6.5rem] rounded-lg border border-gray-200 px-2 text-xs font-semibold text-gray-800"
-                    />
-                    <span className="text-xs font-bold text-gray-400">—</span>
-                    <input
-                      type="time"
-                      aria-label="Bitiş saati"
-                      value={slot.endTime}
-                      onChange={(e) =>
-                        updateSlot(slot.id, { endTime: e.target.value })
-                      }
-                      className="h-8 w-[6.5rem] rounded-lg border border-gray-200 px-2 text-xs font-semibold text-gray-800"
-                    />
+                    {planFormat === "hourly" ? (
+                      <>
+                        <input
+                          type="time"
+                          aria-label="Başlangıç saati"
+                          value={slot.startTime ?? ""}
+                          onChange={(e) =>
+                            updateSlot(slot.id, { startTime: e.target.value })
+                          }
+                          className="h-8 w-[6.5rem] rounded-lg border border-gray-200 px-2 text-xs font-semibold text-gray-800"
+                        />
+                        <span className="text-xs font-bold text-gray-400">—</span>
+                        <input
+                          type="time"
+                          aria-label="Bitiş saati"
+                          value={slot.endTime ?? ""}
+                          onChange={(e) =>
+                            updateSlot(slot.id, { endTime: e.target.value })
+                          }
+                          className="h-8 w-[6.5rem] rounded-lg border border-gray-200 px-2 text-xs font-semibold text-gray-800"
+                        />
+                      </>
+                    ) : null}
                     <select
                       aria-label="Görev türü"
                       value={slot.taskType}
@@ -1308,29 +1618,35 @@ export function StudyPlanPlanner({
                   ) : null}
 
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
-                      Gün
-                    </span>
-                    <select
-                      aria-label="Günü taşı"
-                      value={slot.dayIndex}
-                      onChange={(e) =>
-                        moveSlot(slot.id, Number(e.target.value))
-                      }
-                      className="h-8 rounded-lg border border-gray-200 px-1.5 text-[11px] font-semibold text-gray-700"
-                    >
-                      {DAY_LONG_LABELS.map((label, index) => (
-                        <option key={label} value={index}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
+                    {planFormat !== "weekly" ? (
+                      <>
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
+                          Gün
+                        </span>
+                        <select
+                          aria-label="Günü taşı"
+                          value={slot.dayIndex ?? activeDay}
+                          onChange={(e) =>
+                            moveSlot(slot.id, Number(e.target.value))
+                          }
+                          className="h-8 rounded-lg border border-gray-200 px-1.5 text-[11px] font-semibold text-gray-700"
+                        >
+                          {DAY_LONG_LABELS.map((label, index) => (
+                            <option key={label} value={index}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => copySlot(slot)}
                       className="h-8 rounded-lg bg-gray-100 px-2 text-[11px] font-bold text-gray-700 transition hover:bg-gray-200 touch-manipulation"
                     >
-                      📋 {DAY_LABELS[copyTargetDay]} gününe kopyala
+                      {planFormat === "weekly"
+                        ? "📋 Görevi kopyala"
+                        : `📋 ${DAY_LABELS[copyTargetDay]} gününe kopyala`}
                     </button>
                   </div>
                 </div>
@@ -1344,23 +1660,27 @@ export function StudyPlanPlanner({
               onClick={() => addSlot()}
               className="h-10 flex-1 rounded-xl border-2 border-dashed border-indigo-300 text-xs font-bold text-indigo-600 transition hover:bg-indigo-50 touch-manipulation"
             >
-              + Yeni Etüt Saati Ekle
+              {planFormat === "hourly"
+                ? "+ Yeni Etüt Saati Ekle"
+                : "+ Yeni Görev Ekle"}
             </button>
-            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500">
-              Kopyalama hedefi
-              <select
-                aria-label="Kopyalama hedef günü"
-                value={copyTargetDay}
-                onChange={(e) => setCopyTargetDay(Number(e.target.value))}
-                className="h-9 rounded-lg border border-gray-200 px-1.5 text-[11px] font-semibold text-gray-700"
-              >
-                {DAY_LONG_LABELS.map((label, index) => (
-                  <option key={label} value={index}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {planFormat !== "weekly" ? (
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500">
+                Kopyalama hedefi
+                <select
+                  aria-label="Kopyalama hedef günü"
+                  value={copyTargetDay}
+                  onChange={(e) => setCopyTargetDay(Number(e.target.value))}
+                  className="h-9 rounded-lg border border-gray-200 px-1.5 text-[11px] font-semibold text-gray-700"
+                >
+                  {DAY_LONG_LABELS.map((label, index) => (
+                    <option key={label} value={index}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
           </div>
         </div>
 
@@ -1455,7 +1775,8 @@ export function StudyPlanPlanner({
                   </h1>
                   <p className="text-xs font-semibold text-gray-600">
                     {studentName} · {STUDY_FIELD_LABELS[studyField]} ·{" "}
-                    {formatWeekRange(weekStart)}
+                    {formatWeekRange(weekStart)} ·{" "}
+                    {PLAN_FORMAT_META[planFormat].label}
                   </p>
                 </div>
                 <div className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-right">
@@ -1472,76 +1793,198 @@ export function StudyPlanPlanner({
                 </div>
               </div>
 
-              <table className="mt-4 w-full border-collapse text-[10px]">
-                <thead>
-                  <tr className="bg-indigo-700 text-white">
-                    <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
-                      Gün
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
-                      Saat
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
-                      Ders
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
-                      Konu
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
-                      Görev Türü
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-center font-bold">
-                      Soru
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
-                      Öğretmen Notu
-                    </th>
-                    <th className="border border-indigo-700 px-2 py-1.5 text-center font-bold">
-                      Tik
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {DAY_LONG_LABELS.map((dayLabel, dayIndex) => {
-                    const items = slots
-                      .filter((slot) => slot.dayIndex === dayIndex)
-                      .sort(
-                        (a, b) =>
-                          parseMinutes(a.startTime) -
-                          parseMinutes(b.startTime),
-                      );
-                    if (items.length === 0) {
-                      return (
-                        <tr key={`${dayLabel}-empty`}>
-                          <td className="border border-gray-300 bg-gray-50 px-2 py-1.5 font-bold text-gray-700">
-                            {dayLabel}
-                          </td>
-                          <td
-                            colSpan={7}
-                            className="border border-gray-300 px-2 py-1.5 text-center font-medium text-gray-400"
-                          >
-                            Etüt yok
-                          </td>
-                        </tr>
-                      );
-                    }
-                    return items.map((slot, index) => {
-                      const meta = TASK_META[slot.taskType];
-                      return (
-                        <tr
-                          key={slot.id}
-                          className="break-inside-avoid align-top"
-                        >
-                          {index === 0 ? (
-                            <td
-                              rowSpan={items.length}
-                              className="border border-gray-300 bg-gray-50 px-2 py-1.5 align-top font-black text-gray-800"
-                            >
+              {planFormat === "hourly" ? (
+                <table className="mt-4 w-full border-collapse text-[10px]">
+                  <thead>
+                    <tr className="bg-indigo-700 text-white">
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Gün
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Saat
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Ders
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Konu
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Görev Türü
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-center font-bold">
+                        Soru
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Öğretmen Notu
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-center font-bold">
+                        Tik
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {DAY_LONG_LABELS.map((dayLabel, dayIndex) => {
+                      const items = slots
+                        .filter((slot) => slot.dayIndex === dayIndex)
+                        .sort(comparePlanSlots);
+                      if (items.length === 0) {
+                        return (
+                          <tr key={`${dayLabel}-empty`}>
+                            <td className="border border-gray-300 bg-gray-50 px-2 py-1.5 font-bold text-gray-700">
                               {dayLabel}
                             </td>
-                          ) : null}
-                          <td className="whitespace-nowrap border border-gray-300 px-2 py-1.5 font-bold text-gray-700">
-                            {slot.startTime}–{slot.endTime}
+                            <td
+                              colSpan={7}
+                              className="border border-gray-300 px-2 py-1.5 text-center font-medium text-gray-400"
+                            >
+                              Etüt yok
+                            </td>
+                          </tr>
+                        );
+                      }
+                      return items.map((slot, index) => {
+                        const meta = TASK_META[slot.taskType];
+                        return (
+                          <tr
+                            key={slot.id}
+                            className="break-inside-avoid align-top"
+                          >
+                            {index === 0 ? (
+                              <td
+                                rowSpan={items.length}
+                                className="border border-gray-300 bg-gray-50 px-2 py-1.5 align-top font-black text-gray-800"
+                              >
+                                {dayLabel}
+                              </td>
+                            ) : null}
+                            <td className="whitespace-nowrap border border-gray-300 px-2 py-1.5 font-bold text-gray-700">
+                              {slot.startTime}–{slot.endTime}
+                            </td>
+                            <td className="border border-gray-300 px-2 py-1.5 font-bold text-gray-900">
+                              {slot.subjectName}
+                            </td>
+                            <td className="border border-gray-300 px-2 py-1.5 text-gray-700">
+                              {slot.topicName ?? "—"}
+                            </td>
+                            <td className="whitespace-nowrap border border-gray-300 px-2 py-1.5 text-gray-700">
+                              {meta.icon} {meta.label}
+                            </td>
+                            <td className="border border-gray-300 px-2 py-1.5 text-center font-bold text-gray-800">
+                              {slot.questionCount > 0
+                                ? slot.questionCount
+                                : "—"}
+                            </td>
+                            <td className="border border-gray-300 px-2 py-1.5 text-[9px] leading-snug text-gray-600">
+                              {slot.note || "—"}
+                            </td>
+                            <td className="border border-gray-300 px-2 py-1.5 text-center">
+                              <span className="inline-block h-4 w-4 rounded-[3px] border border-gray-500 bg-white align-middle" />
+                            </td>
+                          </tr>
+                        );
+                      });
+                    })}
+                  </tbody>
+                </table>
+              ) : planFormat === "daily" ? (
+                <table className="mt-4 w-full table-fixed border-collapse text-[9px]">
+                  <thead>
+                    <tr className="bg-indigo-700 text-white">
+                      {DAY_LONG_LABELS.map((dayLabel) => (
+                        <th
+                          key={dayLabel}
+                          className="border border-indigo-700 px-1 py-1.5 text-center font-bold"
+                        >
+                          {dayLabel}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="align-top">
+                      {DAY_LONG_LABELS.map((dayLabel, dayIndex) => {
+                        const items = slots
+                          .filter((slot) => slot.dayIndex === dayIndex)
+                          .sort(comparePlanSlots);
+                        return (
+                          <td
+                            key={dayLabel}
+                            className="border border-gray-300 px-1 py-1.5 align-top"
+                          >
+                            {items.length === 0 ? (
+                              <p className="text-center font-medium text-gray-400">
+                                —
+                              </p>
+                            ) : (
+                              <ul className="space-y-1">
+                                {items.map((slot) => {
+                                  const meta = TASK_META[slot.taskType];
+                                  return (
+                                    <li
+                                      key={slot.id}
+                                      className="break-inside-avoid rounded border border-gray-200 px-1 py-1"
+                                    >
+                                      <p className="font-bold leading-snug text-gray-900">
+                                        {meta.icon} {slot.subjectName}
+                                      </p>
+                                      {slot.topicName ? (
+                                        <p className="text-[8px] leading-snug text-gray-600">
+                                          {slot.topicName}
+                                        </p>
+                                      ) : null}
+                                      <p className="text-[8px] font-semibold text-gray-500">
+                                        {meta.label}
+                                        {slot.questionCount > 0
+                                          ? ` · ${slot.questionCount} soru`
+                                          : ""}
+                                      </p>
+                                      <span className="mt-0.5 inline-block h-3 w-3 rounded-[2px] border border-gray-500 bg-white align-middle" />
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tbody>
+                </table>
+              ) : (
+                <table className="mt-4 w-full border-collapse text-[10px]">
+                  <thead>
+                    <tr className="bg-indigo-700 text-white">
+                      <th className="w-8 border border-indigo-700 px-2 py-1.5 text-center font-bold">
+                        #
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Görev Türü
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Ders
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-left font-bold">
+                        Konu
+                      </th>
+                      <th className="border border-indigo-700 px-2 py-1.5 text-center font-bold">
+                        Soru
+                      </th>
+                      <th className="w-10 border border-indigo-700 px-2 py-1.5 text-center font-bold">
+                        Tik
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...slots].sort(comparePlanSlots).map((slot, index) => {
+                      const meta = TASK_META[slot.taskType];
+                      return (
+                        <tr key={slot.id} className="break-inside-avoid">
+                          <td className="border border-gray-300 px-2 py-1.5 text-center font-bold text-gray-500">
+                            {index + 1}
+                          </td>
+                          <td className="whitespace-nowrap border border-gray-300 px-2 py-1.5 text-gray-700">
+                            {meta.icon} {meta.label}
                           </td>
                           <td className="border border-gray-300 px-2 py-1.5 font-bold text-gray-900">
                             {slot.subjectName}
@@ -1549,28 +1992,20 @@ export function StudyPlanPlanner({
                           <td className="border border-gray-300 px-2 py-1.5 text-gray-700">
                             {slot.topicName ?? "—"}
                           </td>
-                          <td className="whitespace-nowrap border border-gray-300 px-2 py-1.5 text-gray-700">
-                            {meta.icon} {meta.label}
-                          </td>
                           <td className="border border-gray-300 px-2 py-1.5 text-center font-bold text-gray-800">
-                            {slot.questionCount > 0
-                              ? slot.questionCount
-                              : "—"}
-                          </td>
-                          <td className="border border-gray-300 px-2 py-1.5 text-[9px] leading-snug text-gray-600">
-                            {slot.note || "—"}
+                            {slot.questionCount > 0 ? slot.questionCount : "—"}
                           </td>
                           <td className="border border-gray-300 px-2 py-1.5 text-center">
                             <span className="inline-block h-4 w-4 rounded-[3px] border border-gray-500 bg-white align-middle" />
                           </td>
                         </tr>
                       );
-                    });
-                  })}
-                </tbody>
-              </table>
+                    })}
+                  </tbody>
+                </table>
+              )}
 
-              {teacherNote.trim() ? (
+              {(teacherNote ?? "").trim() ? (
                 <div className="mt-3 rounded-lg border border-gray-300 bg-gray-50 px-3 py-2">
                   <p className="text-[10px] font-bold text-gray-800">
                     Öğretmen Notu

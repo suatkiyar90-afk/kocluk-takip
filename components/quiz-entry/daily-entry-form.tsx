@@ -42,7 +42,7 @@ import {
   type ListEntry,
 } from "@/lib/daily-entry-list";
 import {
-  bransSubjects,
+  bransSubjectGroups,
   denemeTypeOptions,
   getDenemeLabel,
   MAX_DAY_ATTEMPTS,
@@ -913,10 +913,14 @@ export function DailyEntryForm({
                     onChange={(event) => setDenemeSubjectId(event.target.value)}
                     className="h-12 w-full rounded-xl border border-gray-200 bg-white px-3.5 text-base text-gray-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-200 disabled:cursor-not-allowed disabled:bg-gray-50"
                   >
-                    {bransSubjects.map((subject) => (
-                      <option key={subject.id} value={subject.id}>
-                        {subject.name}
-                      </option>
+                    {bransSubjectGroups.map((group) => (
+                      <optgroup key={group.key} label={group.label}>
+                        {group.subjects.map((subject) => (
+                          <option key={subject.id} value={subject.id}>
+                            {subject.name}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
                 </>

@@ -10,22 +10,154 @@ export const denemeTypeOptions = [
 
 export type DenemeBaseType = (typeof denemeTypeOptions)[number]["key"];
 
-export const bransSubjects = [
-  { id: "turkce", name: "Türkçe" },
-  { id: "matematik", name: "Matematik" },
-  { id: "geometri", name: "Geometri" },
-  { id: "fizik", name: "Fizik" },
-  { id: "kimya", name: "Kimya" },
-  { id: "biyoloji", name: "Biyoloji" },
+/**
+ * YKS 2027 branş denemesi dersleri.
+ *
+ * Branş denemeleri TYT ve AYT olarak iki gruba ayrılır. TYT tarafında
+ * birleşik "TYT Sosyal Bilimler" / "TYT Fen Bilimleri" dersleri, AYT tarafında
+ * ise alan dersleri bulunur.
+ */
+export const tytBransSubjects = [
+  { id: "turkce", name: "TYT Türkçe" },
+  { id: "matematik", name: "TYT Matematik" },
+  { id: "geometri", name: "TYT Geometri" },
+  { id: "sosyal", name: "TYT Sosyal Bilimler" },
+  { id: "fen", name: "TYT Fen Bilimleri" },
+] as const;
+
+export const aytBransSubjects = [
+  { id: "ayt-matematik", name: "AYT Matematik" },
+  { id: "ayt-geometri", name: "AYT Geometri" },
+  { id: "ayt-fizik", name: "AYT Fizik" },
+  { id: "ayt-kimya", name: "AYT Kimya" },
+  { id: "ayt-biyoloji", name: "AYT Biyoloji" },
+  { id: "ayt-cografya", name: "AYT Coğrafya" },
+  { id: "ayt-tarih", name: "AYT Tarih" },
+  { id: "ayt-din-kulturu", name: "AYT Din Kültürü" },
+  { id: "ayt-felsefe", name: "AYT Felsefe Grubu" },
+] as const;
+
+/**
+ * Yeni branş denemesi seçicilerinde iki grup altında gösterilir.
+ */
+export const bransSubjectGroups = [
+  {
+    key: "TYT",
+    label: "TYT Branş Denemeleri",
+    subjects: tytBransSubjects,
+  },
+  {
+    key: "AYT",
+    label: "AYT Branş Denemeleri",
+    subjects: aytBransSubjects,
+  },
+] as const;
+
+/** Yeni branş denemesi girişlerinde gösterilen birleşik ders listesi. */
+export const bransSelectableSubjects = [
+  ...tytBransSubjects,
+  ...aytBransSubjects,
+] as const;
+
+/**
+ * Yalnızca eski kayıtlarda bulunan dersler. Görüntüleme/etiketleme için
+ * korunur; yeni girişlerde seçilemez.
+ */
+export const legacyOnlyBransSubjects = [
   { id: "edebiyat", name: "Edebiyat" },
-  { id: "tarih", name: "Tarih" },
-  { id: "cografya", name: "Coğrafya" },
-  { id: "felsefe", name: "Felsefe" },
-  { id: "din-kulturu", name: "Din Kültürü" },
   { id: "ingilizce", name: "İngilizce" },
 ] as const;
 
+/** Tüm tanınan branş dersleri (yeni + yalnızca eski). */
+export const bransSubjects = [
+  ...bransSelectableSubjects,
+  ...legacyOnlyBransSubjects,
+] as const;
+
 export type BransSubjectId = (typeof bransSubjects)[number]["id"];
+
+/**
+ * Eski veritabanı kayıtlarını yeni kanonik kimliklere eşler.
+ *
+ * `Matematik`, `Türkçe`, `Geometri` eski kayıtları TYT karşılıklarına;
+ * `Fizik`, `Kimya`, `Biyoloji`, `Tarih`, `Coğrafya`, `Felsefe`, `Din Kültürü`
+ * kayıtları ise AYT karşılıklarına birleştirilir. Böylece aynı ders iki ayrı
+ * kalem gibi görünmez.
+ */
+export const legacyBransSubjectMap: Record<string, BransSubjectId> = {
+  turkce: "turkce",
+  matematik: "matematik",
+  geometri: "geometri",
+  sosyal: "sosyal",
+  fen: "fen",
+  fizik: "ayt-fizik",
+  kimya: "ayt-kimya",
+  biyoloji: "ayt-biyoloji",
+  tarih: "ayt-tarih",
+  cografya: "ayt-cografya",
+  felsefe: "ayt-felsefe",
+  "din-kulturu": "ayt-din-kulturu",
+  edebiyat: "edebiyat",
+  ingilizce: "ingilizce",
+};
+
+const SUBJECT_ID_TO_BRANS: Record<string, BransSubjectId> = {
+  turkce: "turkce",
+  matematik: "matematik",
+  geometri: "geometri",
+  "tyt-tarih": "sosyal",
+  "tyt-cografya": "sosyal",
+  "tyt-felsefe": "sosyal",
+  "tyt-din": "sosyal",
+  "tyt-fizik": "fen",
+  "tyt-kimya": "fen",
+  "tyt-biyoloji": "fen",
+  "matematik-ayt": "ayt-matematik",
+  "geometri-ayt": "ayt-geometri",
+  fizik: "ayt-fizik",
+  kimya: "ayt-kimya",
+  biyoloji: "ayt-biyoloji",
+  tarih1: "ayt-tarih",
+  tarih2: "ayt-tarih",
+  cografya1: "ayt-cografya",
+  cografya2: "ayt-cografya",
+  felsefe: "ayt-felsefe",
+  din: "ayt-din-kulturu",
+};
+
+/** Eski veya yeni branş kimliğini kanonik kimliğe çevirir. */
+export function canonicalBransSubjectId(id: unknown): BransSubjectId | null {
+  if (typeof id !== "string" || id.length === 0) return null;
+  const mapped = legacyBransSubjectMap[id];
+  if (mapped) return mapped;
+  return bransSubjects.some((subject) => subject.id === id)
+    ? (id as BransSubjectId)
+    : null;
+}
+
+/** Deneme anahtarını kanonik biçime çevirir (`brans:matematik` vb.). */
+export function canonicalDenemeKey(key: unknown): string | null {
+  const parsed = parseDenemeKey(key);
+  if (parsed === null) return null;
+  return parsed.type === "brans" ? `brans:${parsed.bransSubjectId}` : parsed.type;
+}
+
+/** Müfredat ders kimliğinden branş denemesi anahtarı üretir. */
+export function bransDenemeKeyForSubjectId(subjectId: string): string | null {
+  const bransId = SUBJECT_ID_TO_BRANS[subjectId];
+  return bransId ? `brans:${bransId}` : null;
+}
+
+/** Müfredat dersinin branş denemesi ders kimliğini döndürür. */
+export function bransSubjectIdForSubjectId(
+  subjectId: string,
+): BransSubjectId | null {
+  return SUBJECT_ID_TO_BRANS[subjectId] ?? null;
+}
+
+export function isSelectableBransSubject(id: string): boolean {
+  return bransSelectableSubjects.some((subject) => subject.id === id);
+}
 
 export interface ParsedDenemeKey {
   type: DenemeBaseType;
@@ -50,10 +182,10 @@ export function parseDenemeKey(key: unknown): ParsedDenemeKey | null {
     return { type: key, bransSubjectId: null };
   }
   if (key.startsWith("brans:")) {
-    const subjectId = key.slice("brans:".length);
-    const match = bransSubjects.find((s) => s.id === subjectId);
-    if (!match) return null;
-    return { type: "brans", bransSubjectId: match.id };
+    const rawId = key.slice("brans:".length);
+    const subjectId = canonicalBransSubjectId(rawId);
+    if (!subjectId) return null;
+    return { type: "brans", bransSubjectId: subjectId };
   }
   return null;
 }
@@ -214,14 +346,15 @@ export function mergeDenemeTargetRows(
 ): { rows: DenemeTargetRow[]; error: string | null } {
   const merged = new Map<string, number>();
   for (const row of rows) {
-    const total = (merged.get(row.denemeKey) ?? 0) + row.targetCount;
+    const denemeKey = canonicalDenemeKey(row.denemeKey) ?? row.denemeKey;
+    const total = (merged.get(denemeKey) ?? 0) + row.targetCount;
     if (total > MAX_WEEK_TARGET_COUNT) {
       return {
         rows: [],
         error: `Aynı deneme türünün toplam adedi en fazla ${MAX_WEEK_TARGET_COUNT} olabilir.`,
       };
     }
-    merged.set(row.denemeKey, total);
+    merged.set(denemeKey, total);
   }
   return {
     rows: [...merged.entries()].map(([denemeKey, targetCount]) => ({
@@ -255,18 +388,32 @@ export function computeDenemeProgress(
   attempts: DenemeAttemptLike[],
 ): DenemeProgressRow[] {
   const weekEnd = addDaysISO(weekStart, 6);
-  const attemptsInWeek = attempts.filter(
-    (attempt) => attempt.date >= weekStart && attempt.date <= weekEnd,
-  );
-  return targets.map((target) => {
-    const solvedCount = attemptsInWeek.filter(
-      (attempt) => attempt.denemeKey === target.denemeKey,
-    ).length;
+
+  // Eski (`brans:fizik`) ve yeni (`brans:ayt-fizik`) kayıtlar aynı kalemde
+  // birleşsin diye hedef ve denemeler kanonik anahtarla eşleştirilir.
+  const targetCounts = new Map<string, number>();
+  for (const target of targets) {
+    const denemeKey = canonicalDenemeKey(target.denemeKey) ?? target.denemeKey;
+    targetCounts.set(
+      denemeKey,
+      (targetCounts.get(denemeKey) ?? 0) + target.targetCount,
+    );
+  }
+
+  const solvedCounts = new Map<string, number>();
+  for (const attempt of attempts) {
+    if (attempt.date < weekStart || attempt.date > weekEnd) continue;
+    const denemeKey = canonicalDenemeKey(attempt.denemeKey) ?? attempt.denemeKey;
+    solvedCounts.set(denemeKey, (solvedCounts.get(denemeKey) ?? 0) + 1);
+  }
+
+  return [...targetCounts.entries()].map(([denemeKey, targetCount]) => {
+    const solvedCount = solvedCounts.get(denemeKey) ?? 0;
     return {
-      denemeKey: target.denemeKey,
-      targetCount: target.targetCount,
+      denemeKey,
+      targetCount,
       solvedCount,
-      reached: solvedCount >= target.targetCount,
+      reached: solvedCount >= targetCount,
     };
   });
 }

@@ -590,11 +590,22 @@ export type StudyPlanTaskType =
   | "rutin"
   | "deneme";
 
+/**
+ * Plan sunum biçimi:
+ * - `hourly`: gün + saatli etütler (mevcut sistem)
+ * - `daily`: yalnızca gün, saat yok
+ * - `weekly`: gün ve saat yok, tek haftalık görev listesi
+ */
+export type StudyPlanFormat = "hourly" | "daily" | "weekly";
+
 export interface StudyPlanSlot {
   id: string;
-  dayIndex: number;
-  startTime: string;
-  endTime: string;
+  /** `weekly` formatta boştur. */
+  dayIndex?: number;
+  /** `daily` ve `weekly` formatta boştur. */
+  startTime?: string;
+  /** `daily` ve `weekly` formatta boştur. */
+  endTime?: string;
   taskType: StudyPlanTaskType;
   examType: "TYT" | "AYT" | "YDT";
   subjectId: string;
@@ -620,6 +631,10 @@ export const weeklyStudyPlans = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     weekStartDate: date("week_start_date").notNull(),
     slots: jsonb("slots").$type<StudyPlanSlot[]>().notNull().default([]),
+    planFormat: text("plan_format")
+      .$type<StudyPlanFormat>()
+      .notNull()
+      .default("hourly"),
     teacherNote: text("teacher_note").notNull().default(""),
     isApproved: boolean("is_approved").notNull().default(false),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -708,6 +723,54 @@ export const studentTopicProgress = pgTable(
     studentTopicProgressStudentIdx: index(
       "student_topic_progress_student_idx",
     ).on(t.studentId),
+  }),
+);
+
+export const weeklyTopicProgressStatusEnum = pgEnum(
+  "weekly_topic_progress_status",
+  ["in_progress", "completed", "needs_reinforcement"],
+);
+
+export type WeeklyTopicProgressStatus =
+  (typeof weeklyTopicProgressStatusEnum.enumValues)[number];
+
+/**
+ * Öğrencinin hafta bazında konu gelişimi. Günlük soru girişleri, haftalık
+ * plandaki etüt tamamlamaları ve haftalık değerlendirmeler sonrası otomatik
+ * senkronize edilir. Aylık deneme analiziyle harmanlanarak yeni haftanın
+ * önerilerini besler.
+ */
+export const studentTopicWeeklyProgress = pgTable(
+  "student_topic_weekly_progress",
+  {
+    id: serial("id").primaryKey(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    weekStart: date("week_start").notNull(),
+    examType: examTypeEnum("exam_type").notNull(),
+    subjectName: text("subject_name").notNull(),
+    topicName: text("topic_name").notNull(),
+    plannedSlots: integer("planned_slots").notNull().default(0),
+    completedSlots: integer("completed_slots").notNull().default(0),
+    solvedQuestions: integer("solved_questions").notNull().default(0),
+    correctCount: integer("correct_count").notNull().default(0),
+    wrongCount: integer("wrong_count").notNull().default(0),
+    accuracyRate: real("accuracy_rate").notNull().default(0),
+    progressStatus: weeklyTopicProgressStatusEnum("progress_status")
+      .notNull()
+      .default("in_progress"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => ({
+    studentTopicWeeklyProgressUnique: uniqueIndex(
+      "student_topic_weekly_progress_unique",
+    ).on(t.studentId, t.weekStart, t.subjectName, t.topicName),
+    studentTopicWeeklyProgressStudentWeekIdx: index(
+      "student_topic_weekly_progress_student_week_idx",
+    ).on(t.studentId, t.weekStart),
   }),
 );
 
@@ -840,6 +903,10 @@ export type NewCurriculumTopic = typeof curriculumTopics.$inferInsert;
 export type StudentTopicProgress = typeof studentTopicProgress.$inferSelect;
 export type NewStudentTopicProgress =
   typeof studentTopicProgress.$inferInsert;
+export type StudentTopicWeeklyProgress =
+  typeof studentTopicWeeklyProgress.$inferSelect;
+export type NewStudentTopicWeeklyProgress =
+  typeof studentTopicWeeklyProgress.$inferInsert;
 export type QaThread = typeof qaThreads.$inferSelect;
 export type NewQaThread = typeof qaThreads.$inferInsert;
 export type WeeklyTarget = typeof weeklyTargets.$inferSelect;
