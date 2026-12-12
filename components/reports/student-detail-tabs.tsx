@@ -14,7 +14,7 @@ import { WeekPicker } from "@/components/ui/week-picker";
 import { TopicAnalysis } from "@/components/reports/topic-analysis";
 import { WeeklyFeedbackBand } from "@/components/coaching/weekly-feedback-band";
 import { WeeklyReviewModal } from "@/components/reports/weekly-review-modal";
-import { MockExamHistory } from "@/components/exams/mock-exam-history";
+import { MockExamSection } from "@/components/exams/mock-exam-section";
 import { MyDenemeAttempts } from "@/components/exams/my-deneme-attempts";
 import { CurriculumProgress } from "@/components/curriculum/curriculum-progress";
 import {
@@ -641,7 +641,12 @@ export function StudentDetailTabs({
                 {examsResult.message}
               </div>
             ) : (
-              <MockExamHistory records={examsResult.data} />
+              <MockExamSection
+                records={examsResult.data}
+                studyField={
+                  examsResult.studyField ?? studentProfile?.studyField ?? null
+                }
+              />
             )}
 
             {denemeAttemptsResult.success === false ? (

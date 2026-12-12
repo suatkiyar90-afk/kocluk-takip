@@ -1957,7 +1957,12 @@ export async function getAdminBulkStudentReport(
           })
           .from(mockExams)
           .where(
-            and(gte(mockExams.examDate, from), lte(mockExams.examDate, to)),
+            and(
+              gte(mockExams.examDate, from),
+              lte(mockExams.examDate, to),
+              // Ortalama net yalnızca TYT denemelerinden hesaplanır.
+              eq(mockExams.examType, "TYT"),
+            ),
           )
           .groupBy(mockExams.studentId),
       ]);

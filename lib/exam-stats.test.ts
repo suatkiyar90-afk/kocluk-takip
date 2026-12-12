@@ -11,6 +11,7 @@ function makeRecord(overrides: Partial<MockExamRecord> = {}): MockExamRecord {
     id: 1,
     examName: "Deneme",
     examDate: "2026-01-05",
+    examType: "TYT",
     turkceNet: 30,
     tarihNet: 5,
     cografyaNet: 4,
@@ -23,6 +24,9 @@ function makeRecord(overrides: Partial<MockExamRecord> = {}): MockExamRecord {
     biyolojiNet: 4,
     toplamNet: 82,
     tytPuani: 85.5,
+    aytScores: null,
+    aytSubjects: null,
+    aytGroupNets: null,
     ...overrides,
   };
 }

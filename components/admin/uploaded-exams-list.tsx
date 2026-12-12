@@ -34,9 +34,9 @@ export function UploadedExamsList() {
   }, [load]);
 
   async function handleDelete(group: MockExamGroup) {
-    const key = `${group.examName}|${group.examDate}`;
+    const key = `${group.examName}|${group.examDate}|${group.examType}`;
     const confirmed = window.confirm(
-      `"${group.examName}" denemesinin ${group.studentCount} kaydı silinecek. Emin misiniz?`,
+      `"${group.examName}" (${group.examType}) denemesinin ${group.studentCount} kaydı silinecek. Emin misiniz?`,
     );
     if (!confirmed) return;
 
@@ -45,6 +45,7 @@ export function UploadedExamsList() {
       const result = await deleteMockExamGroup({
         examName: group.examName,
         examDate: group.examDate,
+        examType: group.examType,
       });
       if (result.success === true) {
         toast.success(result.message);
@@ -86,7 +87,7 @@ export function UploadedExamsList() {
       {groups !== null && groups.length > 0 ? (
         <ul className="mt-3 space-y-2">
           {groups.map((g) => {
-            const key = `${g.examName}|${g.examDate}`;
+            const key = `${g.examName}|${g.examDate}|${g.examType}`;
             return (
               <li
                 key={key}
@@ -94,6 +95,9 @@ export function UploadedExamsList() {
               >
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-gray-900">
+                    <span className="mr-1.5 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                      {g.examType ?? "TYT"}
+                    </span>
                     {g.examName}
                   </p>
                   <p className="mt-0.5 text-xs text-gray-500">

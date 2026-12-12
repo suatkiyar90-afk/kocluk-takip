@@ -889,7 +889,13 @@ export async function generateAutoStudyPlan(
         db
           .select()
           .from(mockExams)
-          .where(eq(mockExams.studentId, studentId))
+          .where(
+            and(
+              eq(mockExams.studentId, studentId),
+              // Plan analizi TYT branş netleri üzerinden yapılır.
+              eq(mockExams.examType, "TYT"),
+            ),
+          )
           .orderBy(desc(mockExams.examDate), desc(mockExams.createdAt))
           .limit(3),
         db

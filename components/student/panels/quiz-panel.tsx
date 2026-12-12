@@ -50,9 +50,8 @@ export function QuizPanel({ studentId }: QuizPanelProps) {
   const [pastError, setPastError] = useState<string | null>(null);
   const { status, entryWindow, alert, refresh } = useEntryWindow();
 
-  const canEnterYesterday =
-    status?.gradeLevel === 11 ||
-    (result !== null && result.success && result.data.canEnterYesterday);
+  // Dün telafi girişi 11, 12 ve mezun tüm öğrenciler için açıktır.
+  const canEnterYesterday = true;
   const date = selectedDay === "yesterday" ? yesterday : today;
 
   useEffect(() => {
@@ -81,8 +80,8 @@ export function QuizPanel({ studentId }: QuizPanelProps) {
   const windowState = entryWindow?.state ?? status?.state ?? "before";
   const windowOpen = windowState === "open";
   const isYesterday = selectedDay === "yesterday";
-  // Dün telafi girişi saat kısıtlamasına takılmaz.
-  const effectiveWindowOpen = isYesterday ? true : windowOpen;
+  // Veri giriş saati kısıtlaması hem bugün hem de dün için geçerlidir.
+  const effectiveWindowOpen = windowOpen;
 
   function handleSaved() {
     setReloadKey((k) => k + 1);
@@ -138,14 +137,14 @@ export function QuizPanel({ studentId }: QuizPanelProps) {
             >
               <span className="block text-sm font-bold">⏪ Dün</span>
               <span className="mt-0.5 block text-[10px] font-semibold leading-snug opacity-80">
-                {formatShortDate(yesterday)} • 11. Sınıf Telafi Girişi
+                {formatShortDate(yesterday)} • Telafi Girişi
               </span>
             </button>
           </div>
           {isYesterday ? (
             <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold leading-snug text-amber-800">
-              ℹ️ 11. sınıflara özel dün çözdüğünüz soruları da sisteme
-              ekleyebilirsiniz.
+              ℹ️ Veri giriş saatleri içinde dün çözdüğünüz soruları da telafi
+              olarak ekleyebilirsiniz.
             </p>
           ) : null}
         </div>
@@ -153,13 +152,11 @@ export function QuizPanel({ studentId }: QuizPanelProps) {
 
       <NotificationBanner />
 
-      {isYesterday ? null : (
-        <EntryWindowBanner
-          status={status}
-          entryWindow={entryWindow}
-          alert={alert}
-        />
-      )}
+      <EntryWindowBanner
+        status={status}
+        entryWindow={entryWindow}
+        alert={alert}
+      />
 
       <MotivationSection refreshKey={reloadKey} />
 

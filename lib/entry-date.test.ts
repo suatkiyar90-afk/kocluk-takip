@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ELEVEN_ENTRY_DATE_MESSAGE,
-  NON_ELEVEN_ENTRY_DATE_MESSAGE,
+  ENTRY_DATE_RANGE_MESSAGE,
   formatEntryDateLabel,
   getEntryDateRange,
   isElevenGradeStudent,
@@ -50,60 +49,50 @@ describe("getEntryDateRange", () => {
 
 describe("resolveEntryDate", () => {
   it("tarih verilmezse bugünü döndürür", () => {
-    expect(
-      resolveEntryDate({ isElevenGrade: true, now: NOW }),
-    ).toEqual({ ok: true, date: "2026-11-12", isYesterday: false });
+    expect(resolveEntryDate({ now: NOW })).toEqual({
+      ok: true,
+      date: "2026-11-12",
+      isYesterday: false,
+    });
   });
 
-  it("11. sınıf bugün ve dünü seçebilir", () => {
+  it("tüm sınıflar bugün ve dünü seçebilir", () => {
     expect(
       resolveEntryDate({
         requestedDate: "2026-11-11",
-        isElevenGrade: true,
         now: NOW,
       }),
     ).toEqual({ ok: true, date: "2026-11-11", isYesterday: true });
     expect(
       resolveEntryDate({
         requestedDate: "2026-11-12",
-        isElevenGrade: true,
         now: NOW,
       }),
     ).toEqual({ ok: true, date: "2026-11-12", isYesterday: false });
   });
 
-  it("11. sınıf iki günden daha eski tarihe veri giremez", () => {
+  it("iki günden daha eski tarihe veri girilemez", () => {
     expect(
       resolveEntryDate({
         requestedDate: "2026-11-10",
-        isElevenGrade: true,
         now: NOW,
       }),
-    ).toEqual({ ok: false, message: ELEVEN_ENTRY_DATE_MESSAGE });
+    ).toEqual({ ok: false, message: ENTRY_DATE_RANGE_MESSAGE });
   });
 
-  it("12. sınıf yalnızca bugünü seçebilir", () => {
+  it("gelecek tarihleri reddeder", () => {
     expect(
       resolveEntryDate({
-        requestedDate: "2026-11-12",
-        isElevenGrade: false,
+        requestedDate: "2026-11-13",
         now: NOW,
       }),
-    ).toEqual({ ok: true, date: "2026-11-12", isYesterday: false });
-    expect(
-      resolveEntryDate({
-        requestedDate: "2026-11-11",
-        isElevenGrade: false,
-        now: NOW,
-      }),
-    ).toEqual({ ok: false, message: NON_ELEVEN_ENTRY_DATE_MESSAGE });
+    ).toEqual({ ok: false, message: ENTRY_DATE_RANGE_MESSAGE });
   });
 
   it("geçersiz tarih biçimini reddeder", () => {
     expect(
       resolveEntryDate({
         requestedDate: "2026-11-32",
-        isElevenGrade: true,
         now: NOW,
       }),
     ).toEqual({ ok: false, message: "Geçersiz tarih." });

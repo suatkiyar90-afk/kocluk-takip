@@ -93,6 +93,8 @@ import {
 import { logActivity } from "@/lib/activity-log";
 import { sendPushNotification } from "@/lib/web-push-helper";
 import { todayInIstanbul } from "@/lib/week-utils";
+import { parseAytWorkbook } from "@/lib/exam-import/parse-ayt-results";
+import type { SheetMatrix } from "@/lib/exam-import/parse-tyt-results";
 
 const ADMIN_ID = "33333333-3333-4333-8333-333333333333";
 const STUDENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -206,6 +208,41 @@ describe("importMockExams", () => {
     });
   });
 
+  it("negatif netleri olduğu gibi kaydeder", async () => {
+    authState.session = adminSession();
+    dbState.usersRows = [
+      { id: STUDENT_ID, name: "Ayşe Yılmaz", studentNumber: "1042" },
+    ];
+
+    const result = await importMockExams(
+      input({
+        examType: "AYT",
+        rows: [
+          row({
+            matematikNet: -1.5,
+            aytGroupNets: {
+              edebiyatSos1: 0,
+              sosyal2: 0,
+              matematik: -1,
+              fen: 0,
+              sayNet: -1.5,
+              eaNet: -1,
+              sozNet: 0,
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(result.success).toBe(true);
+    expect(dbState.inserts).toHaveLength(1);
+    const values = dbState.inserts[0].values as Array<Record<string, unknown>>;
+    expect(values[0]?.matematikNet).toBe(-1.5);
+    expect(
+      (values[0]?.aytGroupNets as Record<string, unknown>).matematik,
+    ).toBe(-1);
+  });
+
   it("eşleşmeyen numaralarda success döner ama kayıt yapmaz", async () => {
     authState.session = adminSession();
     dbState.usersRows = [
@@ -277,6 +314,207 @@ describe("previewMockExamImport", () => {
     expect(result.success).toBe(false);
     if (result.success === false) {
       expect(result.status).toBe("VALIDATION_FAILED");
+    }
+  });
+
+  it("negatif net ve grup netlerini kabul eder", async () => {
+    authState.session = adminSession();
+    dbState.usersRows = [
+      { id: STUDENT_ID, name: "Ayşe Yılmaz", studentNumber: "1042" },
+    ];
+
+    const result = await previewMockExamImport(
+      input({
+        examType: "AYT",
+        rows: [
+          row({
+            turkceNet: -0.25,
+            matematikNet: -1.5,
+            toplamNet: -0.5,
+            aytScores: {
+              say: { score: 250, genel: 12000 },
+            },
+            aytSubjects: {
+              matematik: { d: 0, y: 4, n: 36 },
+            },
+            aytGroupNets: {
+              edebiyatSos1: 0,
+              sosyal2: 0,
+              matematik: -1,
+              fen: -0.5,
+              sayNet: -1.5,
+              eaNet: -1,
+              sozNet: 0,
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(result.success).toBe(true);
+    if (result.success === true) {
+      expect(result.data.matched).toBe(1);
+    }
+  });
+
+  it("boş, null ve negatif içeren puan/net alanlarını kabul eder", async () => {
+    authState.session = adminSession();
+    dbState.usersRows = [
+      { id: STUDENT_ID, name: "Ayşe Yılmaz", studentNumber: "1042" },
+    ];
+
+    const result = await previewMockExamImport(
+      input({
+        examType: "AYT",
+        rows: [
+          row({
+            turkceNet: -6,
+            matematikNet: -2.25,
+            tytPuani: null,
+            aytScores: {
+              say: { score: null, genel: undefined },
+            },
+            aytSubjects: {
+              matematik: { d: 2, y: 10, n: 4, net: -0.5 },
+              // Bazı dosyalarda N kolonu Net'tir ve negatif olabilir.
+              fizik: { d: 0, y: 3, n: -0.75, net: -0.75 },
+            },
+            aytGroupNets: {
+              edebiyatSos1: 0,
+              sosyal2: -0.25,
+              matematik: -1.5,
+              fen: -6,
+              sayNet: -7.5,
+              eaNet: -1.5,
+              sozNet: -0.25,
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(result.success).toBe(true);
+    if (result.success === true) {
+      expect(result.data.matched).toBe(1);
+    }
+  });
+
+  it("eşleşmeyen öğrenciler önizlemeyi engellemez", async () => {
+    authState.session = adminSession();
+
+    const rows = Array.from({ length: 80 }, (_, index) =>
+      row({
+        // Yalnızca ilk 30 öğrenci sistemde kayıtlı.
+        studentNumber: String(1000 + index),
+        matematikNet: -0.5,
+      }),
+    );
+    dbState.usersRows = Array.from({ length: 30 }, (_, index) => ({
+      id: `22222222-2222-4222-8222-${String(index).padStart(12, "0")}`,
+      name: `Öğrenci ${index}`,
+      studentNumber: String(1000 + index),
+    }));
+
+    const result = await previewMockExamImport(input({ examType: "AYT", rows }));
+    expect(result.success).toBe(true);
+    if (result.success === true) {
+      expect(result.data.total).toBe(80);
+      expect(result.data.matched).toBe(30);
+      expect(result.data.unmatched).toBe(50);
+      expect(result.data.unmatchedNumbers).toHaveLength(50);
+    }
+    expect(dbState.inserts).toHaveLength(0);
+  });
+
+  it("gerçek parser çıktısındaki negatif netlerle 80 satırlık önizleme geçer", async () => {
+    authState.session = adminSession();
+
+    const buildSheet = (
+      students: Array<{ no: number; number: number; name: string }>,
+      scoreHeader: string,
+      baseScore: number,
+    ): SheetMatrix => {
+      const matrix: SheetMatrix = [
+        [null, null, null],
+        [null, null, null, "MATEMATİK"],
+        [
+          "NO",
+          "AD VE SOYAD",
+          "NUMARA",
+          "D",
+          "Y",
+          "N",
+          scoreHeader,
+          "GENEL SIRALAMA",
+        ],
+      ];
+      students.forEach((student) => {
+        // 0 doğru, 8 yanlış → ders neti -2 (negatif).
+        matrix.push([
+          student.no,
+          student.name,
+          student.number,
+          0,
+          8,
+          32,
+          baseScore + student.no,
+          5000 + student.no,
+        ]);
+      });
+      return matrix;
+    };
+
+    const students = Array.from({ length: 80 }, (_, index) => ({
+      no: index + 1,
+      number: 5000 + index,
+      name: `Öğrenci ${String(index + 1).padStart(3, "0")}`,
+    }));
+    const parsed = parseAytWorkbook([
+      { name: "SAY", matrix: buildSheet(students, "SAY PUANI", 200) },
+      { name: "EA", matrix: buildSheet(students, "EA PUANI", 250) },
+    ]);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toHaveLength(80);
+    expect(parsed.rows[0].groupNets.matematik).toBe(-2);
+
+    dbState.usersRows = students.slice(0, 30).map((student) => ({
+      id: `33333333-3333-4333-8333-${String(student.no).padStart(12, "0")}`,
+      name: student.name,
+      studentNumber: String(student.number),
+    }));
+
+    const result = await previewMockExamImport(
+      input({
+        examType: "AYT",
+        rows: parsed.rows.map((parsedRow) => ({
+          studentNumber: parsedRow.studentNumber,
+          studentName: parsedRow.studentName,
+          aytScores: parsedRow.scores,
+          aytSubjects: parsedRow.subjects,
+          aytGroupNets: parsedRow.groupNets,
+        })),
+      }),
+    );
+
+    expect(result.success).toBe(true);
+    if (result.success === true) {
+      expect(result.data.total).toBe(80);
+      expect(result.data.matched).toBe(30);
+      expect(result.data.unmatched).toBe(50);
+    }
+  });
+
+  it("doğrulama hatasında alan yolunu döner", async () => {
+    authState.session = adminSession();
+    const result = await previewMockExamImport(
+      input({
+        examType: "AYT",
+        rows: [row({ studentNumber: "x".repeat(60) })],
+      }),
+    );
+    expect(result.success).toBe(false);
+    if (result.success === false) {
+      expect(result.message).toContain("rows.0.studentNumber");
     }
   });
 });

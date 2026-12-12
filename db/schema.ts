@@ -19,6 +19,57 @@ export const examTypeEnum = pgEnum("exam_type", ["TYT", "AYT", "YDT"]);
 
 export const studyFieldEnum = pgEnum("study_field", ["SAY", "EA", "SOZ", "DIL"]);
 
+export type AytScoreField = "say" | "ea" | "soz";
+
+export interface AytScoreEntry {
+  score?: number | null;
+  genel?: number | null;
+  kurum?: number | null;
+  sube?: number | null;
+  sinif?: number | null;
+  osym24?: number | null;
+  osym25?: number | null;
+  osym26?: number | null;
+}
+
+export type AytScores = Partial<Record<AytScoreField, AytScoreEntry>>;
+
+export interface AytSubjectCounts {
+  /** Doğru sayısı. */
+  d: number;
+  /** Yanlış sayısı. */
+  y: number;
+  /** Boş sayısı. */
+  n: number;
+}
+
+export interface AytSubjects {
+  edebiyat?: AytSubjectCounts;
+  tarih1?: AytSubjectCounts;
+  cografya1?: AytSubjectCounts;
+  tarih2?: AytSubjectCounts;
+  cografya2?: AytSubjectCounts;
+  felsefe?: AytSubjectCounts;
+  din?: AytSubjectCounts;
+  matematik?: AytSubjectCounts;
+  geometri?: AytSubjectCounts;
+  fizik?: AytSubjectCounts;
+  kimya?: AytSubjectCounts;
+  biyoloji?: AytSubjectCounts;
+}
+
+export type AytSubjectKey = keyof AytSubjects;
+
+export interface AytGroupNets {
+  edebiyatSos1: number;
+  sosyal2: number;
+  matematik: number;
+  fen: number;
+  sayNet: number;
+  eaNet: number;
+  sozNet: number;
+}
+
 export const weeklyQuestionEntries = pgTable(
   "weekly_question_entries",
   {
@@ -144,6 +195,7 @@ export const mockExams = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     examName: text("exam_name").notNull(),
     examDate: date("exam_date").notNull(),
+    examType: examTypeEnum("exam_type").notNull().default("TYT"),
     turkceNet: real("turkce_net").notNull().default(0),
     tarihNet: real("tarih_net").notNull().default(0),
     cografyaNet: real("cografya_net").notNull().default(0),
@@ -156,6 +208,9 @@ export const mockExams = pgTable(
     biyolojiNet: real("biyoloji_net").notNull().default(0),
     toplamNet: real("toplam_net").notNull().default(0),
     tytPuani: real("tyt_puani").notNull().default(0),
+    aytScores: jsonb("ayt_scores").$type<AytScores | null>(),
+    aytSubjects: jsonb("ayt_subjects").$type<AytSubjects | null>(),
+    aytGroupNets: jsonb("ayt_group_nets").$type<AytGroupNets | null>(),
     weakTopicIds: integer("weak_topic_ids").array(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -166,6 +221,7 @@ export const mockExams = pgTable(
       t.studentId,
       t.examName,
       t.examDate,
+      t.examType,
     ),
     mockExamsStudentIdx: index("mock_exams_student_idx").on(t.studentId),
   }),

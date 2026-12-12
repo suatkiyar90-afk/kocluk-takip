@@ -7,7 +7,7 @@ export const ENTRY_WINDOW_MESSAGE =
   "Günlük veri girişi yalnızca her gün 22.00–23.59 (Türkiye saati) arasında yapılabilir.";
 
 export const ENTRY_DATE_MESSAGE =
-  "Yalnızca bugünün tarihi için giriş yapılabilir.";
+  "Yalnızca bugün veya dün için giriş yapılabilir.";
 
 export type EntryWindowState = "before" | "open" | "after";
 

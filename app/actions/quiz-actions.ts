@@ -36,7 +36,6 @@ import { actionErrorMessage } from "@/lib/action-error";
 import {
   formatEntryDateLabel,
   getEntryDateRange,
-  isElevenGradeStudent,
   resolveEntryDate,
 } from "@/lib/entry-date";
 import {
@@ -52,7 +51,6 @@ import {
   type PastDayGroup,
 } from "@/lib/past-entry-days";
 import {
-  ENTRY_DATE_MESSAGE,
   getEntryWindow,
   getEntryWindowForRange,
   getIstanbulHour,
@@ -727,7 +725,7 @@ export interface DailyEntryData {
   dailyNote: string | null;
   /** Öğrencinin sınıf düzeyi (11 veya 12). */
   gradeLevel: 11 | 12;
-  /** 11. sınıf öğrencileri dün için de giriş yapabilir. */
+  /** Tüm sınıf düzeylerinde dün telafi girişi açıktır. */
   canEnterYesterday: boolean;
   /** Türkiye saatine göre dünün tarihi (YYYY-MM-DD). */
   yesterday: string;
@@ -868,9 +866,8 @@ export async function getDailyEntryData(
         subjects,
         dailyNote,
         gradeLevel: gradeContext.gradeLevel,
-        canEnterYesterday: isElevenGradeStudent({
-          gradeLevel: gradeContext.gradeLevel,
-        }),
+        // Dün telafi girişi tüm sınıf düzeylerinde açıktır.
+        canEnterYesterday: true,
         yesterday: getEntryDateRange().yesterday,
       },
     };
@@ -1123,13 +1120,8 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
     };
   }
 
-  const isElevenGrade = isElevenGradeStudent({
-    gradeLevel: gradeContext.gradeLevel,
-  });
-  const { today: todayStr } = getEntryDateRange(now);
   const dateResolution = resolveEntryDate({
     requestedDate: parsed.data.entryDate,
-    isElevenGrade,
     now,
   });
   if (dateResolution.ok === false) {
@@ -1142,9 +1134,8 @@ export async function saveDay(payload: unknown): Promise<SaveDayResult> {
   const entryDate = dateResolution.date;
   const isYesterdayEntry = dateResolution.isYesterday;
 
-  // Saat kısıtlaması bugünün girişinde aynen korunur; dün telafisi serbesttir.
+  // Saat kısıtlaması hem bugün hem de dün (telafi) girişi için geçerlidir.
   if (
-    entryDate === todayStr &&
     gradeContext.enforceTimeWindow &&
     !isWithinRange(
       getIstanbulHour(now),

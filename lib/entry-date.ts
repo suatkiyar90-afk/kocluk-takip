@@ -1,6 +1,6 @@
 import { addDaysISO, isValidISODate, todayInIstanbul } from "@/lib/week-utils";
 
-/** 11. sınıf tespitinde kullanılan kullanıcı alanları. */
+/** Sınıf tespitinde kullanılan kullanıcı alanları. */
 export interface GradeLikeUser {
   grade?: unknown;
   gradeLevel?: unknown;
@@ -14,8 +14,10 @@ function toGradeNumber(value: unknown): number | null {
 }
 
 /**
- * Öğrencinin 11. sınıf olup olmadığını kesin olarak tespit eder.
- * `gradeLevel`, `grade` veya `className` alanlarından herhangi biri 11 ise true döner.
+ * Öğrencinin 11. sınıf olup olmadığını tespit eder.
+ *
+ * @deprecated Dün telafi girişi artık tüm sınıf düzeylerinde geçerlidir.
+ * Yeni kodda tarih doğrulaması için {@link resolveEntryDate} kullanın.
  */
 export function isElevenGradeStudent(
   user: GradeLikeUser | null | undefined,
@@ -39,23 +41,25 @@ export function getEntryDateRange(now: Date = new Date()): EntryDateRange {
   return { today, yesterday: addDaysISO(today, -1) };
 }
 
-export const NON_ELEVEN_ENTRY_DATE_MESSAGE =
-  "12. sınıf öğrencileri sadece bugünün verisini girebilir.";
-export const ELEVEN_ENTRY_DATE_MESSAGE =
+export const ENTRY_DATE_RANGE_MESSAGE =
   "Yalnızca bugün veya dün için veri girebilirsiniz.";
+
+/** Eski adıyla uyumluluk için korunur. */
+export const ELEVEN_ENTRY_DATE_MESSAGE = ENTRY_DATE_RANGE_MESSAGE;
+/** Eski adıyla uyumluluk için korunur. */
+export const NON_ELEVEN_ENTRY_DATE_MESSAGE = ENTRY_DATE_RANGE_MESSAGE;
 
 export type EntryDateResolution =
   | { ok: true; date: string; isYesterday: boolean }
   | { ok: false; message: string };
 
 /**
- * İstenen giriş tarihini öğrencinin sınıfına göre doğrular.
- * - 11. sınıf: bugün veya dün.
- * - Diğer sınıflar: yalnızca bugün.
+ * İstenen giriş tarihini doğrular.
+ * 11. sınıf, 12. sınıf ve mezun öğrenciler bugün veya dün için giriş yapabilir;
+ * iki gün ve daha eski tarihlere izin verilmez.
  */
 export function resolveEntryDate(input: {
   requestedDate?: string | null;
-  isElevenGrade: boolean;
   now?: Date;
 }): EntryDateResolution {
   const { today, yesterday } = getEntryDateRange(input.now);
@@ -68,15 +72,8 @@ export function resolveEntryDate(input: {
     return { ok: false, message: "Geçersiz tarih." };
   }
 
-  if (!input.isElevenGrade) {
-    if (requested !== today) {
-      return { ok: false, message: NON_ELEVEN_ENTRY_DATE_MESSAGE };
-    }
-    return { ok: true, date: today, isYesterday: false };
-  }
-
   if (requested !== today && requested !== yesterday) {
-    return { ok: false, message: ELEVEN_ENTRY_DATE_MESSAGE };
+    return { ok: false, message: ENTRY_DATE_RANGE_MESSAGE };
   }
   return {
     ok: true,

@@ -285,6 +285,7 @@ export async function getStudentRangeReport(
         .where(
           and(
             eq(mockExams.studentId, parsed.data.studentId),
+            eq(mockExams.examType, "TYT"),
             gte(mockExams.examDate, range.from),
             lte(mockExams.examDate, range.to),
           ),
